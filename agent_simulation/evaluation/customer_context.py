@@ -277,4 +277,7 @@ def fixed_response_requests(response_input, *, history_limit=10, history_token_b
         result[style] = {"messages": messages, "tools": tools,
                         "final_schema": teacher_output(schemas, customer_ekb=True,
                             customer_ekb_version=ekb_version(binding.initial_context())) if theory else schemas[0]}
+    from agent_simulation.evaluation.teacher_modes import constrained_schema
+    for request in result.values():
+        request["final_schema"] = constrained_schema(request["final_schema"], binding.initial_context())
     return binding.initial_context(), result

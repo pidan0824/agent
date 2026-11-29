@@ -43,6 +43,8 @@ def prepare_comparison(records, observed, reviews=None):
     ids = [row["trajectory"]["trajectory_id"] for row in records]
     require(len(set(ids)) == len(ids), "Duplicate teacher trajectory IDs")
     require(set(reviews) <= set(ids), "Review has no matching trajectory")
+    modes = {r["trajectory"].get("generation_mode", "blind") for r in records}
+    require(len(modes) <= 1, "Separate blind and answer-conditioned export arms")
     chosen, decisions, queue = {}, [], []
     strata = defaultdict(Counter)
     for row in direct:
@@ -65,8 +67,16 @@ def prepare_comparison(records, observed, reviews=None):
             # Only the system's output instructions differ; all other input messages
             # must be identical. Never transplant an old answer onto a new context.
             messages = t.get("messages", [])
+            student_messages = messages
+            if t.get("generation_mode") == "answer_conditioned":
+                from agent_simulation.evaluation.teacher_modes import student_training_messages
+                try:
+                    student_messages = student_training_messages(t, row["target"])
+                except (ValueError, KeyError, TypeError):
+                    reasons.append("invalid_conditioned_teacher_or_student_prompt")
+
             if (t.get("tools") or not messages or messages[0].get("role") != "system"
-                    or messages[1:-1] != row["messages"][1:-1]
+                    or student_messages[1:-1] != row["messages"][1:-1]
                     or messages[-1].get("role") != "assistant" or messages[-1].get("tool_calls")):
                 reasons.append("frozen_input_mismatch")
             if (t.get("candidate_item_ids") != row.get("candidate_item_ids")
@@ -121,10 +131,13 @@ def prepare_comparison(records, observed, reviews=None):
                 reasons.append("duplicate_scene")
             else:
                 value = deepcopy(row)
-                value.update(messages=deepcopy(t["messages"]), response_style="ekb",
+                value.update(messages=deepcopy(student_messages), response_style="ekb",
+                             generation_mode=t.get("generation_mode", "blind"),
                              trajectory_id=identity, initial_state_id=t["initial_state_id"],
                              behavior_source="reviewed original teacher transcript; exact observed action",
                              evidence_quality=evidence, semantic_review=deepcopy(review))
+                if t.get("generation_mode") == "answer_conditioned":
+                    value["teacher_messages"] = deepcopy(t["messages"])
                 chosen[_key(t)] = value
                 strata[behavior_stratum(row["target"])]["retained_rationale_scenes"] += 1
         decisions.append({"trajectory_id": identity, "scene_id": t.get("scene_id"),
@@ -148,7 +161,7 @@ def prepare_comparison(records, observed, reviews=None):
             value["trajectory_id"] = digest([row["trajectory_id"], teacher["trajectory_id"], action_text])
             direct[index] = value
             serialization_changes += 1
-    report = {"observed_rows": len(direct), "teacher_attempts": len(records),
+    report = {"generation_mode": next(iter(modes), "blind"), "observed_rows": len(direct), "teacher_attempts": len(records),
               "rationale_scenes": len(chosen), "action_serialization_changes": serialization_changes,
               "rationale_response_fraction": len(chosen) / max(1, sum(r["stage"] == "response" for r in direct)),
               "exclusion_reasons": dict(Counter(reason for d in decisions for reason in d["reasons"])),

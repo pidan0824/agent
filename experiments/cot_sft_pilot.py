@@ -30,7 +30,7 @@ def write_json(path, value):
     path.write_text(json.dumps(value, ensure_ascii=False, allow_nan=False, indent=2) + "\n")
 
 
-def decision_request(case, style):
+def _decision_request(case, style):
     require(style in ("direct", "concise", "original"), "Unknown rationale style")
     stage, role = case["stage"], case["role"]
     frozen = case.get("direct_request")
@@ -86,6 +86,20 @@ def decision_request(case, style):
                 {"role": "user", "content": encode_context(context) if role == "customer" else dump(context)}]
     messages, tools, _ = initial_agentic_request(messages, [], AgenticOptions(max_model_calls=1, theory=not direct))
     return {"messages": messages, "tools": tools, "final_schema": output}
+
+
+def decision_request(case, style, *, generation_mode="blind"):
+    from agent_simulation.evaluation.teacher_modes import constrained_schema, prepare_teacher_request, seller_citation_note
+    request = _decision_request(case, style)
+    context = case.get("evidence_context", case.get("context", {}))
+    request["final_schema"] = constrained_schema(request["final_schema"], context)
+    if case["role"] == "seller" and context.get("seller_view_version") and style != "direct":
+        prefix = request["messages"][0]["content"].split("\nReturn only JSON. Schema: ", 1)[0]
+        request["messages"][0]["content"] = prefix + seller_citation_note() + "\nReturn only JSON. Schema: " + dump(request["final_schema"])
+    if generation_mode != "blind":
+        require(style != "direct", "Answer conditioning requires a rationale")
+        request = prepare_teacher_request(request, case["target"], role=case["role"], mode=generation_mode)
+    return request
 
 
 def sampled_customer_cases(bundle, partition, stratum, dataset_identity):

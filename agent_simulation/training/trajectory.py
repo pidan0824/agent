@@ -274,6 +274,8 @@ def train(args):
                 'tokenizer_sha256': tokenizer_identity(tokenizer, tokenizer.chat_template),
                 'initial_adapter_sha256': init_identity, 'records': len(records),
                 'supervision': supervision,
+                'generation_modes': {mode: sum(r['metadata'].get('generation_mode', 'blind') == mode for r in records)
+                    for mode in sorted({r['metadata'].get('generation_mode', 'blind') for r in records})},
                 'mask': 'generated assistant content/tool calls/end tokens only; observations excluded',
                 'dpo_logprob': 'sum over all assistant tokens of each complete actual branch',
                 'turn_encoding': 'official template per decision prefix; earlier assistant turns context-only',

@@ -192,6 +192,14 @@ def check_readable_evidence(trajectory):
         mapping = reference_map(context)
         mapped = deepcopy(rationale)
         for i, claim in enumerate(mapped.get("evidence", [])):
+            if isinstance(claim, dict):
+                require(set(claim) == {"reference", "statement"} and claim["reference"] in mapping
+                        and isinstance(claim["statement"], str) and claim["statement"].strip(),
+                        "Invalid structured Seller reference")
+                require("[" not in claim["statement"] and "]" not in claim["statement"],
+                        "Embedded Seller reference outside constrained field")
+                mapped["evidence"][i] = "[" + mapping[claim["reference"]] + "] " + claim["statement"]
+                continue
             refs = re.findall(r"\[([^\[\]]+)\]", claim)
             require(refs and all(ref in mapping for ref in refs), "Unknown Seller readable reference")
             mapped["evidence"][i] = re.sub(r"\[([^\[\]]+)\]", lambda m: "["+mapping[m[1]]+"]", claim)

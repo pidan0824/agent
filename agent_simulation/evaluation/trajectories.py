@@ -154,7 +154,10 @@ def trajectory_messages(binding, *, role, stage, theory):
         schema_text = encoded(output)
     if role == "seller" and context.get("seller_view_version"):
         from agent_simulation.evaluation.seller_readable import readable_view, instructions as seller_readable_instructions
-        instructions = seller_readable_instructions()
+        from agent_simulation.evaluation.teacher_modes import seller_citation_note
+        from agent_simulation.evaluation.teacher_modes import constrained_schema
+        instructions = seller_readable_instructions(direct=direct) + (seller_citation_note() if not direct else "")
+        schema_text = encoded(constrained_schema(output, context))
         context = readable_view(context)
     messages = [{"role": "system", "content": instructions + "\n" + output_note + schema_text},
                 {"role": "user", "content": encode_context(context) if role == "customer" else encoded(context)}]
@@ -171,6 +174,8 @@ async def generate_trajectory(binding, model, *, role, actor_id, stage, record_i
     final_schema = schemas[0] if direct else teacher_output(
         schemas, customer_ekb=role == "customer" and options.theory,
         customer_ekb_version=rationale_version)
+    from agent_simulation.evaluation.teacher_modes import constrained_schema
+    final_schema = constrained_schema(final_schema, binding.initial_context())
     initial_state_id = digest([catalog_identity, role, actor_id, stage, record_id, binding.fingerprint])
     trajectory_id = digest([initial_state_id, options.theory, getattr(model, "model", "teacher"),
                             getattr(model, "seed", None), sample_index])
@@ -211,6 +216,12 @@ async def generate_trajectory(binding, model, *, role, actor_id, stage, record_i
         if direct:
             validate_arguments(value, schemas[0])
             return deepcopy(value)
+        if role == "seller" and binding.initial_context().get("seller_view_version"):
+            validate_arguments(value, final_schema)
+            ids = [p["item_id"] for p in value["action"]["prices"]]
+            require(len(ids) == len(set(ids)), "Duplicate price target")
+            trace["rationale"] = deepcopy(value["rationale"])
+            return deepcopy(value["action"])
         return validate_teacher_final(value, schemas, trace=trace,
                                       customer_ekb=role == "customer" and options.theory,
                                       customer_ekb_version=rationale_version)

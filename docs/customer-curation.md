@@ -1803,3 +1803,38 @@ audit.py、manifest.json、example-request.json、example-view.json及测试日�
 本轮无教师调用/GPU/训练，上一轮96次诊断仍是旧版本结果，新版效果待另行受控验证。
 
 直接受影响的Customer/Seller agentic测试20通过、0失败/错误（包含在上述agents全量中，不重复计数）。
+
+### 场景引用枚举与答案条件解释（2026-11-29）
+
+新增 evaluation/teacher_modes.py，在 Customer readable-v1 的 customer-v3（2c）和
+Seller seller-readable-v1 上生成逐场景引用枚举。Customer 三段 evidence_refs 的元素只能
+取模型可见的 query/event:ID/item:ID；Seller evidence 新输出为
+{reference, statement} 对象，reference 只能取实际展示的 quote/shop/market 引用。
+不展示、折叠的对象不授予引用名。旧 Customer 协议及 Seller 字符串证据仍可读取。
+AgenticClient 的 response_format=json_schema、strict=true 把转换后的 schema 交给
+vLLM XGrammar；来源、时间、归属和原始轨迹机械检查继续执行。枚举不能保证自然语言
+事实正确，也不约束解释正文中任意提及的 ID。
+
+answer_conditioned 是独立教师模式。原学生输入逐字保留，教师另加一条含观测动作的
+说明；两个模式解码的动作空间相同，不用标签缩窄 enum。教师须比较最强备选、
+分别说明点击/购买，证据不足可以明确承认，不能捏造差异。Seller 分别解释维持/上涨/
+下跌。解释命中指定中文禁词或 ground truth 等英文表达即拒绝；这是保守词法规则，
+“清仓标签”等正常商品措辞也可能命中，命中数不能等同于真实答案泄露数。
+
+导出保留 generation_mode、teacher_messages 和审查记录；学生训练 messages 只含原始
+student_request 及未改写的教师 assistant 输出。导出再次检查 action 等于观测目标、
+解释一致和附加说明隔离。训练读取器及训练身份元数据保留模式；正式 Customer 配对
+导出拒绝混合两种教师模式。新实验导出须显式选择 role/mode，审查按教师完整原文哈希
+绑定，零条审查通过时不产生训练文件。已有轨迹缺少模式标记时解释为 blind。
+
+离线准备和诊断入口：
+```
+./agent_simulation/python.sh -m experiments.answer_conditioned prepare --output <新目录>
+./agent_simulation/python.sh -m experiments.answer_conditioned run --output <上述目录> --url <已获授权的服务>
+./agent_simulation/python.sh -m experiments.answer_conditioned report --output <上述目录>
+```
+prepare 固定本轮已有 Task 6 Customer 48 场景和 Seller fit 各方向 16 场景；
+不自动启动服务。run 为 192 次交替单并发调用，不重试、修复或覆盖已有输出。
+report 导出四组完整队列，并标注生成前冻结的每组 12 条分层人工审查样本。
+只有已完成独立审查时才使用 export 子命令，明确提供 --reviews、--role、
+--generation-mode 和新的 --export-output。本轮不执行真实训练数据导出或训练。
