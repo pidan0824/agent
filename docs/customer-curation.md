@@ -2259,3 +2259,113 @@ tests/evaluation/test_customer_display.py新增11项：标签变更不影响输�
 产物：tmp/customer-evidence-display-20261129/，report.json、inputs.jsonl、details.jsonl、examples/、actual-switch-verification.json。
 生产入口示例（仅说明参数，本轮未执行生成）：
 python.sh -m agent_simulation.evaluation.customer_curation ... --response-context-protocol readable-v1 --readable-stage C --readable-history-policy budgeted --evidence-display --compact-prompt
+
+
+## Exposure-price inputs and STaR fallback (2026-11-29)
+
+This is an **opt-in new entry point**, `experiments.star_curation`, with
+`star-curation-v1` curation and `customer-exposure-v1` Customer contexts.
+Existing legacy/readable-v1 entry points, defaults, history-price provenance
+rules, and old exports are unchanged. This entry handles Customer Response and
+Seller; it does not change Query, the online simulation, or start training.
+
+- Customer prices are joined by the exact frozen request, user, time and candidate
+  ID against recorded exposure prices. All candidates use the same rule. No
+  click/purchase columns enter this price lookup. Missing/invalid prices remain
+  unknown and do not receive a rank.
+- A label-free comparison row gives competition price rank (ties share rank),
+  query phrases unique against **all** other candidates, same-item historical
+  clicks/purchases, and category/shop matches separately for clicks and purchases.
+  Matching ID lists point to expanded visible history; an absent match is not
+  evidence that a behavior never happened. No gate result, positive ID or
+  recommended choice is copied into the input.
+- Relevant frozen search events and snapshot products are fully expanded.
+  Relevance uses same ID, literal query phrase, known brand/category matching;
+  unrelated material is summarized as category counts. Complete related events
+  are retained, including any co-occurring items. Snapshot and event counts
+  remain separate. This is a lexical heuristic, not validated semantic retrieval.
+  There is no silent history truncation; total context capacity is checked.
+- Five system rules replace the long rule blocks. JSON serialization preserves query-first input order and rationale-before-action schema order. Claims have no count cap;
+  repeated normalized claims and false typed claims are rejected. Citation enums
+  contain only visible IDs. The old fact checks are reused one claim at a time.
+  Chinese-adjacent numerical price claims are also checked in the new path.
+  These probes do **not** verify all prose, every comparison, or whether every
+  declared claim was actually used by the narrative.
+- The new generator defaults to blind `k=8`, temperature `0.7`, deterministic
+  per-scene/mode/sample seeds. Only after all blind attempts finish, and none
+  passes exact-action plus mechanical checks, is one answer-conditioned fallback
+  scheduled (configurable `--fallback-k`). This is a STaR-inspired data collection
+  step, not the paper's full iterative retraining algorithm.
+- Teacher-only conditions are stripped from the student prompt; original
+  assistant action/rationale are preserved. Separate files retain
+  `generation_mode=blind|answer_conditioned`; separate acceptance counts and
+  human review queues are exported. A saved acceptance flag cannot bypass checks.
+  CoT exports declare a positive minimum rationale count, enforced by the existing
+  training loader. Do not concatenate different mode/objective files into an
+  unmarked training arm.
+- Only blind, same-scene/same-prompt samples form DPO pairs: accepted chosen
+  versus action-mismatched or check-failing rejected. Invalid-format/truncated
+  generations are excluded; duplicate continuations are collapsed. This is an
+  observed-label/checked-fact preference, not proof of unobserved user dislike,
+  nor strong/weak uncertainty distillation. No DPO training is launched.
+- Seller keep-price scenes receive only observed action supervision. Up/down
+  scenes use the same blind/fallback flow. If neither phase yields an accepted
+  rationale, observed action supervision remains available.
+
+Offline preparation (already executed on the saved cohorts):
+
+```sh
+./agent_simulation/python.sh -m experiments.star_curation prepare \
+  --customer tmp/interaction-matched-audit-20261128-release \
+  --seller tmp/seller-readable-20261129/cases.jsonl \
+  --output tmp/star-curation-offline-20261129-v3
+```
+
+Use a **new** dated output directory for a repeat. `prepare` never calls a model.
+The explicit `run` subcommand requires a prepared release, URL, model and new run
+directory; it contacts an already provisioned service, never starts/stops a
+service or trains. `--resume` checks frozen release/config identity, uses a
+locked/fsynced journal, and preserves completed sample seeds. Transport failures
+stop the run; truncated generations remain failed attempts. The runner is
+sequential, so it does not yet exploit cross-scene concurrency.
+
+Offline export: `python.sh -m experiments.star_curation export --release <release>
+--records <run>/records.jsonl --output <new-dated-export>`. Export requires complete
+blind/fallback attempts and revalidates frozen views, targets and outputs.
+Customer and Seller files are separated. Unreviewed mechanical acceptance is
+explicitly `not_reviewed`, not a claim of semantic correctness.
+
+Offline results in `tmp/star-curation-offline-20261129-v3/`:
+397 Customer shortlists (fit 349/dev 48) and 320 Seller inputs were rebuilt.
+All 2,111 candidate occurrences had exposure prices; 768 differed from the
+previous historical price. All 717 target-mutation, teacher/student prefix and
+schema-conversion checks passed. An independent read-only catalog check verified
+5,105 historical event occurrences, including folded events, for user, time,
+clicks and purchases. No model generation or training job was run.
+
+| Input | Previous median / P90 / max | New median / P90 / max |
+| --- | ---: | ---: |
+| Customer (previous: both display/compact switches on) | 2244 / 3421 / 4815 | 2469 / 4815.6 / 18237 |
+| Seller | 1729.5 / 1933.3 / 2157 | 1329.5 / 1534.3 / 1758 |
+
+Customer history median/P90/max is 1358/3117/17047 tokens. Full relevant history
+raises the long tail; this is **not** a universal token reduction. Two inputs
+need more than 16k including output reserve; all fit the explicitly recorded
+32k setting. A later server must actually support that limit.
+
+Fit planning only: 349 Customer plus 64 up/down Seller cases would request
+3,304 blind calls and at most 413 fallback calls. The 64 keep-price Seller cases
+have zero CoT calls. None of these planned calls has run.
+
+Validation: 27 new unit tests cover provenance, label independence, price ties,
+visibility, uncapped/duplicate/false claims, fallback ordering, resumability,
+private-prompt removal, mode/objective metadata and DPO boundaries. The final
+evaluation suite has 367 passes and 0 failures/errors; 13 existing training-loader/
+supervision CPU tests passed. Eight fabricated contract-fixture exports were
+encoded with the real Qwen tokenizer and existing training loader (not a training
+dataset); rationale supervision and generation-mode metadata were preserved.
+HTTP payload constraint checks use a mock transport. New live vLLM/XGrammar
+decoding, factual explanation quality, blind hit rates and downstream gains
+remain unverified. This release is not evidence that generic reasoning is solved.
+
+Reference: [STaR, NeurIPS 2022](https://papers.neurips.cc/paper_files/paper/2022/hash/639a9a172c044fbb64175b5fad42e9a5-Abstract-Conference.html).
