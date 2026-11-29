@@ -2088,3 +2088,47 @@ evaluation 测试 313 通过，0 失败/错误（其中新增 8 项）。3 条�
 history-visibility-audit.json / hidden-history-details.jsonl；settings.json / selected-ids.json；审计脚本同目录保留。
 
 产物：tmp/customer-selection-gate-6313-20261129/。
+
+
+## 非 LLM 信号诊断（2026-11-29）
+
+**结论：在这批冻结集合上，现有特征具有可测的动作预测信号；这不是 CoT 有效性的证明，也不是严格的信息上限。**
+
+Customer 完整 6,313 原请求、429,610 曝光，按时间划分 fit 3,789 / dev 1,261 / audit 1,263。
+历史使用上轮冻结的相同可见 ID；不重新采样候选，不删除多正例或仅购买标签。
+
+| Customer 留出模型 | 动作 micro-F1 |
+| --- | ---: |
+| 记录顺序 | 0.1075 |
+| 查询字符 Jaccard | 0.0528 |
+| GBDT：顺序＋查询 | 0.1665 |
+| GBDT：再加历史 | 0.1787 |
+
+历史增量 +0.0122；按用户分组 bootstrap 95% CI [+0.0044, +0.0199]，1226 个用户。
+全动作匹配 12.91%，低于总是无动作的 19.16%；两者优化目标不同，因此同时报告各类召回与 F1，不能只挑一个指标。
+记录顺序并非已证实的屏幕位置；查询为词法相似度，非语义模型。
+Customer 只编码门控历史信号、词法/顺序特征及历史基础率，未完整编码价格、画像、全文语义。
+
+| Seller 留出任务 | 样本数 | 多数类准确率 | GBDT 准确率 | macro-F1 |
+| --- | ---: | ---: | ---: | ---: |
+| 不变/上涨/下跌 | 128 | 50.00% | 69.53% | 0.6536 |
+| 仅上涨/下跌 | 64 | 50.00% | 68.75% | 0.6872 |
+
+三分类准确率差 +0.1953，按商家 bootstrap 95% CI [+0.1014, +0.2969]。
+仅涨跌准确率差 +0.1875，按商家 bootstrap 95% CI [+0.0312, +0.3438]。
+
+Seller 全部 320 条：fit 128 / dev 64 / audit 128，样本是 2:1:1 行为分层，不代表自然总体准确率；audit 商家与 fit/dev 无重合。
+仅涨跌任务以真实发生变价为条件，不能代替变价检测。fit/dev/audit 按原冻结划分且时间分隔，模型与阈值不使用 audit 标签。
+仅小型 GBDT；Customer 固定参数，Seller 两个预设参数按 dev macro-F1 选优。Seller fit 三分类达到 100%，存在过拟合风险，
+留出结果及区间仅覆盖当前分层样本，不能据此直接扩量。
+
+初版 Seller 提取器误带入 3 项 cutoff/observation-index 元数据。已去除并只重跑 Seller；Customer 结果保留。
+修正后 Seller 三分类准确率仍为 69.53%，仅涨跌由初版 70.31% 改为 68.75%。初版输出和原始运行源码快照保留，未覆盖。
+修正后的全部数字以本目录 final-report.json 为准；初版目录为 tmp/signal-baselines-20261129/。
+最终 evaluation 322 通过，0 失败/错误（含 9 项新增）；完整目标/预测/指标、dev 阈值及原始/最终源码哈希已重放核对。
+只新增项目内离线特征/指标模块、实验入口、测试与说明；旧生成/训练路径不改。仅 CPU 小模型拟合，未调用 LLM、未用 GPU、未进行 LLM 训练。
+Customer 仍需验证真正匹配的短列表；Seller 需更多自然分布数据验证。下一步若研究 CoT，必须对同数据、同上下文的 action-only 做独立对照。
+
+代码：agent_simulation/evaluation/signal_baselines.py（冻结可见特征、指标与区间）；experiments/signal_baselines.py（CPU GBDT执行入口）；agent_simulation/tests/evaluation/test_signal_baselines.py（9项契约测试）。
+
+最终产物：tmp/signal-baselines-clockfree-20261129/final-report.json、summary-zh.md；Customer特征、冻结划分与预测见 tmp/signal-baselines-20261129/，Seller最终预测在 clockfree 目录。
