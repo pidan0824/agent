@@ -91,11 +91,14 @@ def run(root,url):
             t.update(context_protocol="readable-v1",response_style="ekb",rationale_schema="ekb-compact-v1",
                 candidate_item_ids=c["candidate_item_ids"],actor_id=c["context"]["evidence_actor_id"])
         else:t.update(seller_view_version=c["context"]["seller_view_version"],rationale_schema="seller-cited-v1")
+        if req.get("rationale_protocol") == "evidence-assessment-v1":
+            t.update(rationale_protocol=req["rationale_protocol"],rationale_schema=req["rationale_protocol"],
+                     scene_gate=c["scene_gate"])
         out={"case_id":c["case_id"],"role":c["role"],"stratum":c["stratum"],"generation_mode":mode,
              "target":c["target"],"trajectory":t,"status":"invalid","call_index":n}
         start=time.monotonic()
-        client=AgenticClient(url,m["model"],tok,temperature=0,seed=SEED,max_new_tokens=768,
-            context_limit=16384,timeout=300,stream=True,log_path=root/"calls"/f"{n:03d}.jsonl")
+        client=AgenticClient(url,m["model"],tok,temperature=0,seed=SEED,max_new_tokens=m["max_output_tokens"],
+            context_limit=m["context_limit"],timeout=300,stream=True,log_path=root/"calls"/f"{n:03d}.jsonl")
         try:
             reply=client.complete(req,call_id=c["case_id"]+":"+mode)
             t["messages"]=deepcopy(req["messages"])+[reply]
@@ -105,6 +108,12 @@ def run(root,url):
             hits=leakage_hits(value["rationale"]);exact=value["action"]==c["target"]
             out.update(status="ok",prediction=value["action"],exact_action=exact,evidence=evidence,leakage_hits=hits)
             out["eligible_for_semantic_review"]=exact and evidence["accepted"] and not hits
+            if t.get("rationale_protocol") == "evidence-assessment-v1":
+                from agent_simulation.evaluation.evidence_assessment import check_assessment
+                out["assessment"]=check_assessment(t)
+                out["scene_gate"]=c["scene_gate"]
+                out["diagnostic_mechanical_pass"]=evidence["accepted"] and out["assessment"]["accepted"]
+                out["eligible_for_semantic_review"] &= out["assessment"]["accepted"] and c["scene_gate"]["status"]=="explainable"
             if out["eligible_for_semantic_review"]:
                 student_training_messages(t,c["target"])
             if c["role"]=="seller":out["direction_quality"]=seller_action_quality(value["action"],c["target"],c["previous_prices"])
@@ -113,7 +122,7 @@ def run(root,url):
         out["seconds"]=time.monotonic()-start
         with (root/"outputs.jsonl").open("a") as f:f.write(json.dumps(out,ensure_ascii=False)+"\n")
         print(n,c["case_id"],mode,out["status"],out.get("exact_action"),flush=True)
-    write(root/"completed.json",{"calls":192,"training":False})
+    write(root/"completed.json",{"calls":m["calls"],"training":False})
 
 def report(root):
     import numpy as np

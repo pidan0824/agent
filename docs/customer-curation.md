@@ -1882,3 +1882,60 @@ Customer的1条禁词命中是“清仓标签”中的“标签”，属于保�
 训练目录测试仅CPU小夹具和契约验证，不是项目数据或模型训练。
 调试期间pytest缺失、一次统计脚本语法导入错误及训练夹具缺Train来源均已记录于run-notes；
 最终使用unittest完成验证。代码提交105ca5b，实验原始数据不提交GitHub。
+
+### 可解释性门控与证据评估协议（2026-11-29，Task 11）
+
+新增 evidence-assessment-v1，仅在 readable Customer / readable seller-change-v1 的
+answer_conditioned 路径显式使用。旧协议、原answer_conditioned和blind默认保持原样。
+evaluation/evidence_assessment.py 负责输入投影上的门控、claims schema、证据评估提示及校验；
+experiments/evidence_assessment.py 提供 audit/prepare/report。复用原生成与带审查的导出入口，
+不另起训练实现。训练元数据保留 rationale_protocol，ambiguous输出不能作为CoT导出。
+
+Customer门控使用同一输入里可见的事件和快照（只合并交互存在性，不相加次数），
+逐正例/干扰项比较同ID点击/购买、查询独有词、历史品牌/三级类目独有匹配。
+未知/无品牌/UNKNOWN不提供偏好信号。对每个干扰项都存在至少一条任向差异时标explainable，
+信号可以支持干扰项，不能把此标记解释为目标动作已获证明。无动作仅记录候选对之间
+是否有差异；存在差异不证明全部不点。查询词为确定性的英文数字串、中文连续词及2–4字
+片段，去掉相互包含的重复短语；它是可复核词法启发式，不是语义相关性模型。
+Seller按有效报价数>=3或同店有非零涨跌且分母>0标记。报价数量够多不代表存在方向信号。
+
+新学生请求先写claims再评估支持/反对证据并给结论；教师仅另收私有动作条件。
+Customer保留历史点击/搜索基础率和分母，不能由无购买历史推出本次不买，
+不能由无法择优推出无动作。Seller明确中文写有效报价N次、历史变价数和观测分母；
+相邻报价对最多N-1，未把变价数/N误称转移概率。有效报价数原本已存在于输入，
+新说明不是补充新信息。N<3时禁用长期/一直/始终/多次。
+claims各对象按type分支，类型和可见item_id经解码enum约束；Customer支持history_action、
+candidate_title_has/lacks，Seller单商品支持observation_count及shop_change(up/down/denominator)。
+对应事实任一不符即拒绝；长期用语还必须有与输入一致的observation_count>=3。
+来源/时间/归属原检查继续执行。检查claims不保证自由文字已被完全声明、也不证明偏好推断。
+
+新增检查仅新协议生效：禁词、动作条件词、用本次结果作证据、未确认货币单位“元”，
+以及有限的旧文字声明探测（无历史购买、事件点击误作购买、引用标题否定词）。
+过去交互支持熟悉/偏好的句式不等于本次结果反推，避免误拦6次点击/1次购买的鞋例。
+旧输出不补造claims。回放把missing_claims列为协议不兼容，不能算检查收益；
+报价>=3的旧输出不会仅因缺新版count claim被算成长期状态错误。
+
+完整fit冻结集合：Customer349条，explainable185（53.0%）、ambiguous164；
+按无动作/仅购买/仅点击/两者依次为75/7、1/3、96/132、13/22（每对为explainable/ambiguous）。
+Seller fit128条：84（65.6%）/44，按不变/上涨/下跌46/18、21/11、17/15。
+Task10的96场景：Customer27/21、Seller28/20。正式prepare默认只生成55个有信号场景，
+同时保留全部96个动作请求与目标；--diagnostic-all才为ambiguous也生成，用于Task12，
+这组始终不授予CoT导出资格。action-only-cases.jsonl为冻结请求及目标，不是放行训练文件。
+
+96条旧conditioned输出回放：missing_claims96；实际文本/有限声明探测命中30条。
+命中原因计数可重叠：货币13、标题否定错误3、否认历史购买2、结果反推2、点击误作购买1、
+单次观测长期化11、动作条件词2。已审24条命中11，其中明显问题13条命中10、漏3；
+核心可信5条未被误拦。此为“至少命中一个问题”，不是完整错误覆盖率或训练收益。
+漏掉的明显问题是鱼护包类目误读、没有比较当前最强备选、把历史中位数推成频数。
+无动作证据不足、横截面分位当趋势、没有方向依据等仍需人工判断。
+
+门控与24条审查的核心可信二元标记有8条不一致，详见
+tmp/evidence-assessment-audit-20261129/report.json：不能把门控通过当质量通过。
+尤其多个无动作场景有可核对候选差异，却仍不能解释为何都不点；
+一个诚实承认不足的单次报价不变样本则被门控排为ambiguous，这是保守的生成预算选择。
+来源哈希、逐场景信号、96条回放及24条对应结论均保存于该新目录，旧产物未改写。
+
+验证：新增13项，evaluation全量303通过、0失败/错误；training契约75通过、0失败/错误，
+均为离线检查和CPU小夹具。Task12冻结96个请求的逐场景新schema全部通过实际XGrammar编译。
+Task11没有模型调用。Task12的单次诊断另存tmp/evidence-assessment-diagnostic-20261129/，
+不训练。独立人工复核与正式训练数据放行均未完成。

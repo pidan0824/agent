@@ -39,6 +39,9 @@ def prepare_teacher_request(student_request, target, *, role, mode="blind"):
     if mode == "blind":
         return request
     validate_arguments(target, request["final_schema"]["properties"]["action"])
+    if request.get("rationale_protocol") == "evidence-assessment-v1":
+        from agent_simulation.evaluation.evidence_assessment import teacher_request
+        return teacher_request(request, target, role)
     task = (
         "对指定动作写对比解释：选商品时比较最强备选；无动作时讨论所有候选为何不足以促成点击，"
         "但不能仅因未选就编造负面属性。点击和购买分别判断，购买可以没有记录点击。"
@@ -70,4 +73,9 @@ def student_training_messages(trajectory, target):
     require(messages[:-1] == expected["messages"], "Teacher-only appendix mismatch")
     require(trajectory.get("student_messages") == student["messages"], "Student prompt mismatch")
     validate_arguments(value,student["final_schema"])
+    if student.get("rationale_protocol") == "evidence-assessment-v1":
+        from agent_simulation.evaluation.evidence_assessment import check_assessment, scene_gate, visible_input
+        require(check_assessment(trajectory)["accepted"], "Assessment claims/text rejected")
+        require(scene_gate(visible_input(student), target, trajectory["role"])["status"] == "explainable",
+                "Ambiguous assessment is diagnostic only; retain observed action supervision")
     return deepcopy(student["messages"])+[deepcopy(messages[-1])]

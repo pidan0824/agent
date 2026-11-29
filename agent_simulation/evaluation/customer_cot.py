@@ -88,8 +88,10 @@ def prepare_comparison(records, observed, reviews=None):
                           action_output("response", displayed_ids=row["candidate_item_ids"])["final_schemas"][0])
                 final = strict_json(messages[-1]["content"])
                 from agent_simulation.evaluation.customer_readable import ekb_version
-                validate_arguments(final, teacher_output([schema], customer_ekb=True,
-                                                         customer_ekb_version=ekb_version(t)))
+                expected_schema = (t["student_request"]["final_schema"] if
+                    t.get("rationale_protocol") == "evidence-assessment-v1" else
+                    teacher_output([schema], customer_ekb=True, customer_ekb_version=ekb_version(t)))
+                validate_arguments(final, expected_schema)
                 spans = json_field_spans(messages[-1]["content"])
                 if spans["rationale"][0] > spans["action"][0]:
                     reasons.append("action_precedes_rationale")
@@ -136,6 +138,8 @@ def prepare_comparison(records, observed, reviews=None):
                              trajectory_id=identity, initial_state_id=t["initial_state_id"],
                              behavior_source="reviewed original teacher transcript; exact observed action",
                              evidence_quality=evidence, semantic_review=deepcopy(review))
+                if t.get("rationale_protocol"):
+                    value.update(rationale_protocol=t["rationale_protocol"], scene_gate=t["scene_gate"])
                 if t.get("generation_mode") == "answer_conditioned":
                     value["teacher_messages"] = deepcopy(t["messages"])
                 chosen[_key(t)] = value
