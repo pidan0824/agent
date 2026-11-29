@@ -101,3 +101,68 @@ class SignalBaselineTests(unittest.TestCase):
         self.assertFalse(any("traffic" in k for k in features))
         self.assertFalse(any("cutoff" in k or k.endswith("_index") for k in features))
         self.assertNotIn("shop.up_fraction",features)
+
+
+class ShortlistBaselineTests(unittest.TestCase):
+    def test_visible_base_rates_need_no_hidden_raw_history(self):
+        view={"query":"鞋","candidate_context":[{"item_id":1,"attributes":{"item_title":"鞋"}}],
+              "history_events":[],"behavior_features":{"history_events":10,
+                  "requests_with_clicks":2,"requests_with_purchases":1}}
+        x=customer_features(view)
+        self.assertAlmostEqual(x[0,-3],np.log1p(10),places=6)
+        self.assertAlmostEqual(x[0,-2],.2)
+        self.assertAlmostEqual(x[0,-1],.1)
+        view["behavior_features"]["requests_with_clicks"]=11
+        with self.assertRaises(ValueError):customer_features(view)
+
+    def test_decoder_preserves_all_four_behaviors(self):
+        from agent_simulation.evaluation.signal_baselines import shortlist_predictions
+        scores=np.asarray([[.1,.1],[.9,.1],[.1,.9],[.9,.9]])
+        expected=np.asarray([[0,0],[1,0],[0,1],[1,1]],dtype=bool)
+        self.assertTrue(np.array_equal(shortlist_predictions(scores,[0,1,2,3,4]),expected))
+
+    def test_decoder_does_not_mix_items_across_heads(self):
+        from agent_simulation.evaluation.signal_baselines import shortlist_predictions
+        prediction=shortlist_predictions([[.9,.1],[.1,.95]],[0,2])
+        self.assertEqual(prediction.any(axis=1).sum(),1)
+        self.assertTrue(prediction[1,1])
+        self.assertFalse(prediction[0,0])
+
+    def test_decoder_matches_exhaustive_legal_joint_likelihood(self):
+        from agent_simulation.evaluation.signal_baselines import shortlist_predictions
+        rng=np.random.default_rng(19)
+        for n in range(1,13):
+            for _ in range(10):
+                p=rng.uniform(.01,.99,(n,2));actions=[np.zeros_like(p,dtype=bool)]
+                for item in range(n):
+                    for click,purchase in ((1,0),(0,1),(1,1)):
+                        a=np.zeros_like(p,dtype=bool);a[item]=[click,purchase];actions.append(a)
+                likelihood=[np.where(a,p,1-p).prod() for a in actions]
+                expected=actions[int(np.argmax(likelihood))]
+                self.assertTrue(np.array_equal(shortlist_predictions(p,[0,n]),expected))
+
+    def test_no_action_wins_exact_tie(self):
+        from agent_simulation.evaluation.signal_baselines import shortlist_predictions
+        self.assertFalse(shortlist_predictions([[.5,.5],[.5,.5]],[0,2]).any())
+
+    def test_calibration_receives_only_its_own_rows_and_is_deterministic(self):
+        from agent_simulation.evaluation.signal_baselines import calibrate_shortlist
+        scores=np.asarray([[.8,.1],[.1,.8],[.2,.1],[.6,.6]])
+        y=np.asarray([[1,0],[0,1],[0,0],[1,1]],dtype=bool)
+        before=scores.copy(),y.copy()
+        for objective in ("exact_match","pooled_action_micro_f1"):
+            a=calibrate_shortlist(scores,y,[0,1,2,3,4],objective=objective)
+            b=calibrate_shortlist(scores,y,[0,1,2,3,4],objective=objective)
+            self.assertEqual(a,b)
+            self.assertEqual(a["calibration_metrics"]["exact_match"],1.)
+        self.assertTrue(np.array_equal(scores,before[0]) and np.array_equal(y,before[1]))
+
+    def test_inner_split_is_label_blind_and_keeps_parent_siblings(self):
+        from experiments.shortlist_signal_baselines import split_fit_parents
+        parents=[{"request":{"session_id":i,"response_input":{"history_cutoff_exclusive":i//2+1}},
+                  "response_scenes":[{"target":"ignored"}]*3} for i in range(20)]
+        split=split_fit_parents(parents)
+        for i in range(0,20,2):self.assertEqual(split[i],split[i+1])
+        times={p["request"]["session_id"]:p["request"]["response_input"]["history_cutoff_exclusive"] for p in parents}
+        self.assertLess(max(times[i] for i in split if split[i]=="fit"),
+                        min(times[i] for i in split if split[i]=="calibration"))

@@ -50,7 +50,7 @@ def bigrams(text):
     return {text[i:i+2] for i in range(len(text)-1)} if len(text)>1 else set(text)
 
 
-def customer_features(view, prior):
+def customer_features(view, prior=None):
     """Gate signals plus lexical ranking/order and the three visible behavior counts.
 
     IDs, cutoff, target, stratum and gate decision never enter numeric features.
@@ -62,9 +62,18 @@ def customer_features(view, prior):
     n = len(candidates)
     terms, query_grams = query_terms(view["query"]), bigrams(view["query"])
     query = normalized(view["query"]).strip()
-    history_n = len(prior)
-    rates = [sum(bool(e.get(k)) for e in prior)/history_n if history_n else 0.
-             for k in ("clicked_items", "purchased_items")]
+    if prior is None:
+        # New experiments must consume the exact model-visible compact counts.
+        counts = view["behavior_features"]
+        history_n = counts["history_events"]
+        clicks, purchases = (counts[k] for k in ("requests_with_clicks", "requests_with_purchases"))
+        require(0 <= clicks <= history_n and 0 <= purchases <= history_n, "Invalid visible base rates")
+        rates = [count/history_n if history_n else 0. for count in (clicks,purchases)]
+    else:
+        # Preserve the older full-exposure experiment API and saved results.
+        history_n = len(prior)
+        rates = [sum(bool(e.get(k)) for e in prior)/history_n if history_n else 0.
+                 for k in ("clicked_items", "purchased_items")]
     features = []
     for rank, p in enumerate(candidates):
         sig = signatures[p["item_id"]]
@@ -189,3 +198,42 @@ def paired_f1_interval(a,b,seed=20261129,repeats=1000):
         delta.append(f1(a[indices])-f1(b[indices]))
     return {"delta":float(f1(a)-f1(b)),"ci95":[float(x) for x in np.quantile(delta,[.025,.975])],
             "resampling_unit":"original_request","repeats":repeats}
+
+# Fixed before reading shortlist holdout results; tune on the calibration partition only.
+SHORTLIST_BIAS_GRID = (-6., -3., -1.5, 0., 1.5, 3., 6.)
+
+
+def shortlist_predictions(scores, offsets, bias=(0., 0.)):
+    """MAP over exactly 1+3N legal actions: none or one item with either/both heads."""
+    scores = np.asarray(scores, dtype=float)
+    offsets = np.asarray(offsets, dtype=int)
+    require(scores.ndim == 2 and scores.shape[1] == 2 and np.isfinite(scores).all()
+            and np.all((scores >= 0) & (scores <= 1)), "Expected two probability heads")
+    require(offsets[0] == 0 and offsets[-1] == len(scores) and np.all(np.diff(offsets)>0),
+            "Invalid shortlist offsets")
+    p = np.clip(scores,1e-6,1-1e-6)
+    logits = np.log(p/(1-p)) + np.asarray(bias)
+    result = np.zeros_like(scores,dtype=bool)
+    for a,b in zip(offsets[:-1],offsets[1:]):
+        gains = np.column_stack((logits[a:b,0],logits[a:b,1],logits[a:b].sum(axis=1)))
+        best = int(np.argmax(np.r_[0.,gains.ravel()]))
+        if best:
+            item,action = divmod(best-1,3)
+            result[a+item,0] = action in (0,2)
+            result[a+item,1] = action in (1,2)
+    return result
+
+
+def calibrate_shortlist(scores, labels, offsets, *, objective):
+    """Receives calibration rows only; no access to holdout labels or scores."""
+    require(objective in ("exact_match","pooled_action_micro_f1"), "Unknown calibration objective")
+    best = None
+    secondary = "pooled_action_micro_f1" if objective == "exact_match" else "exact_match"
+    for click in SHORTLIST_BIAS_GRID:
+        for purchase in SHORTLIST_BIAS_GRID:
+            prediction = shortlist_predictions(scores,offsets,(click,purchase))
+            metrics = action_metrics(request_counts(labels,prediction,offsets))
+            key = (metrics[objective],metrics[secondary])
+            if best is None or key > best[0]:
+                best = (key,(click,purchase),metrics)
+    return {"bias":list(best[1]),"calibration_metrics":best[2],"objective":objective}
