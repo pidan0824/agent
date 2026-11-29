@@ -125,6 +125,32 @@ def report(root):
     require(len(outputs)==m["calls"],"Incomplete generation")
     logs={r["call_id"]:r for p in (root/"calls").glob("*.jsonl") for r in read(p)}
     from agent_simulation.evaluation.trajectories import digest
+    from agent_simulation.evaluation.customer_evidence import check_evidence
+    from agent_simulation.evaluation.seller_quality import check_seller_evidence
+    from agent_simulation.evaluation.teacher_modes import student_training_messages, leakage_hits
+    from agent_simulation.agents.schemas import strict_json, validate_arguments
+    # Do not mutate generation records. Recompute with the final protocol-aware provenance checker.
+    recomputed=[]
+    for raw in outputs:
+        r=deepcopy(raw);t=r["trajectory"];case=cases[r["case_id"]]
+        if t.get("status")=="ok" and not r.get("error"):
+            final=strict_json(t["messages"][-1]["content"])
+            validate_arguments(final,case["student_request"]["final_schema"])
+            require(final["rationale"]==t["rationale"] and final["action"]==t["final_action"],"Original output changed")
+            r["generation_time_evidence"]=r.get("evidence")
+            r["evidence"]=(check_evidence if r["role"]=="customer" else check_seller_evidence)(t)
+            r["assessment"]=check_assessment(t)
+            r["diagnostic_mechanical_pass"]=r["evidence"]["accepted"] and r["assessment"]["accepted"]
+            r["eligible_for_semantic_review"]=r["diagnostic_mechanical_pass"] and r["exact_action"] and not leakage_hits(t["rationale"]) and case["scene_gate"]["status"]=="explainable"
+            if r["eligible_for_semantic_review"]:
+                student_training_messages(t,case["target"])
+        r["checks_recomputed"]=True
+        recomputed.append(r)
+    lines(root/"rechecked-outputs.jsonl",recomputed)
+    write(root/"recheck-manifest.json",{"source_outputs_sha256":sha256(root/"outputs.jsonl"),
+        "rechecked_outputs_sha256":sha256(root/"rechecked-outputs.jsonl"),"calls":len(recomputed),
+        "protocol":VERSION,"reason":"Final source checker accepts versioned claims; no output or model-call changes."})
+    outputs=recomputed
     result={"groups":{},"training":False,"independent_human_review":"pending"}
     for role in ("customer","seller"):
         result["groups"][role]={}
@@ -137,6 +163,11 @@ def report(root):
                     "assessment_pass":sum(r.get("assessment",{}).get("accepted",False) for r in rs),
                     "joint_mechanical_pass":sum(r.get("diagnostic_mechanical_pass",False) for r in rs),
                     "eligible_for_semantic_review":sum(r.get("eligible_for_semantic_review",False) for r in rs),
+                    "claims_rejected_scenes":sum(bool(r.get("assessment",{}).get("structural_reasons")) for r in rs),
+                    "result_or_label_leak_scenes":sum(bool(set(r.get("assessment",{}).get("text_reasons",[])) &
+                        {"supervision_word","action_condition","outcome_as_evidence"}) for r in rs),
+                    "currency_scenes":sum("unconfirmed_currency" in r.get("assessment",{}).get("text_reasons",[]) for r in rs),
+                    "long_term_scenes":sum("unsupported_long_term" in r.get("assessment",{}).get("text_reasons",[]) for r in rs),
                     "claim_reasons":dict(Counter(x for r in rs for x in r.get("assessment",{}).get("structural_reasons",[]))),
                     "text_reasons":dict(Counter(x for r in rs for x in r.get("assessment",{}).get("text_reasons",[]))),
                     "prose_probe_reasons":dict(Counter(x for r in rs for x in r.get("assessment",{}).get("prose_probe_reasons",[]))),

@@ -343,7 +343,13 @@ def readable_check(trajectory):
         from agent_simulation.evaluation.customer_evidence import EVIDENCE_SCHEMA
         if ekb_version(context) == COMPACT_EKB_VERSION:
             from agent_simulation.agents.prompts.customer_ekb import COMPACT_EKB_SCHEMA
-            validate_arguments(trajectory["rationale"], COMPACT_EKB_SCHEMA)
+            schema = deepcopy(COMPACT_EKB_SCHEMA)
+            if (trajectory.get("generation_mode") == "answer_conditioned" and
+                    trajectory.get("rationale_protocol") == "evidence-assessment-v1"):
+                from agent_simulation.evaluation.evidence_assessment import claims_schema
+                schema["properties"]["claims"] = claims_schema(view, "customer")
+                schema["required"] = schema["required"] + ["claims"]
+            validate_arguments(trajectory["rationale"], schema)
         validate_arguments(trajectory["rationale"]["evidence_refs"], EVIDENCE_SCHEMA)
         mapping = reference_map(context, view)
         mapped = deepcopy(trajectory["rationale"])

@@ -182,7 +182,14 @@ def export_reviewed(root,output,reviews_path,role,mode):
     for r in rows:
         review=reviews.get(r["case_id"]);t=r["trajectory"];reason=[]
         require(t.get("source_split")=="train" and t.get("partition")=="fit","Export fit Train trajectories only")
-        if not r.get("eligible_for_semantic_review") or r.get("error"):reason.append("failed_mechanical_action_or_leakage")
+        eligible=r.get("eligible_for_semantic_review")
+        if t.get("rationale_protocol")=="evidence-assessment-v1":
+            from agent_simulation.evaluation.evidence_assessment import check_assessment, scene_gate, visible_input
+            e=check_evidence(t) if role=="customer" else check_seller_evidence(t)
+            eligible=(t.get("status")=="ok" and t["final_action"]==r["target"] and e["accepted"]
+                and check_assessment(t)["accepted"] and not leakage_hits(t["rationale"])
+                and scene_gate(visible_input(t["student_request"]),r["target"],role)["status"]=="explainable")
+        if not eligible or r.get("error"):reason.append("failed_mechanical_action_or_leakage")
         if not review or review.get("verdict")!="pass":reason.append("semantic_review_not_passed")
         else:
             require(review.get("messages_sha256")==digest(t["messages"]),"Review transcript mismatch")

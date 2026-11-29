@@ -144,9 +144,11 @@ class EvidenceAssessmentTests(unittest.TestCase):
         candidate=view["candidate_context"][0]
         t["rationale"]["claims"]=[{"type":"candidate_title_has","item_id":candidate["item_id"],"term":candidate["attributes"]["item_title"][:2]}]
         # A new protocol remains blocked if claims/text or explainability fail.
-        t.update(student_request=student,student_messages=student["messages"],role="customer",generation_mode="answer_conditioned")
+        t.update(student_request=student,student_messages=student["messages"],role="customer",generation_mode="answer_conditioned",rationale_protocol=VERSION)
         teacher=prepare_teacher_request(student,t["final_action"],role="customer",mode="answer_conditioned")
         t["messages"]=teacher["messages"]+[{"role":"assistant","content":json.dumps({"rationale":t["rationale"],"action":t["final_action"]})}]
+        from agent_simulation.evaluation.customer_evidence import check_evidence
+        self.assertTrue(check_evidence(t)["accepted"],check_evidence(t))
         if scene_gate(view,t["final_action"],"customer")["status"]=="explainable":
             messages=student_training_messages(t,t["final_action"])
             self.assertEqual(messages[:-1],student["messages"])

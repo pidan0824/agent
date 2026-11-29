@@ -1939,3 +1939,9 @@ tmp/evidence-assessment-audit-20261129/report.json：不能把门控通过当质
 均为离线检查和CPU小夹具。Task12冻结96个请求的逐场景新schema全部通过实际XGrammar编译。
 Task11没有模型调用。Task12的单次诊断另存tmp/evidence-assessment-diagnostic-20261129/，
 不训练。独立人工复核与正式训练数据放行均未完成。
+
+Task12首批实际调用发现Customer readable_check仍按旧compact schema拒绝新增claims，
+已补仅answer_conditioned/evidence-assessment-v1生效的schema分支，并在新协议轨迹测试
+中同时检查真实来源校验。evaluation303项再次通过。模型输入与原始输出不变，不重新调用；
+最终报告对所有输出统一离线重算来源及声明校验，另写rechecked-outputs.jsonl和源/结果哈希，
+保留outputs.jsonl中的原始生成时判定。导出也重新核对新协议资格，不信任序列化资格字段。
