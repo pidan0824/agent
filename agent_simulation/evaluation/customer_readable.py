@@ -131,6 +131,12 @@ def reference_map(context, view=None):
     visible_ids = {p["item_id"] for p in snapshot.get("products", [])}
     for field in ("recent_clicked_item_ids", "recent_purchased_item_ids"):
         visible_ids.update(snapshot.get(field, []))
+    visible_history_items = {}
+    for event in view.get("history_events", []):
+        source_id = event["event_id"].replace("event:", "history:", 1)
+        for field in ("clicked_items", "purchased_items"):
+            visible_history_items[(source_id, field)] = {
+                item["item_id"] for item in event.get(field, [])}
     for ref, fact in context["facts"].items():
         kind, field = fact["kind"], fact["field"]
         aliases = []
@@ -138,6 +144,10 @@ def reference_map(context, view=None):
             aliases.append("query")
         elif kind == "history":
             aliases.append(fact["source_id"].replace("history:", "event:", 1))
+            if field in ("clicked_items", "purchased_items"):
+                visible = visible_history_items.get((fact["source_id"], field), set())
+                aliases.extend("item:" + str(item["item_id"]) for item in fact["value"]
+                               if item["item_id"] in visible)
         elif kind == "product":
             aliases.append("item:" + str(fact["item_id"]))
         elif kind == "background" and field == "item_history":

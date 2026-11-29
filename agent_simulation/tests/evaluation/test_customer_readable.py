@@ -308,3 +308,84 @@ class ReadableTests(unittest.TestCase):
         self.assertNotIn("recent_clicked_item_ids", readable_view(readable)["prior_interacted_products"])
         old = CurationTools(source(), "response", mode="fixed").initial_context()
         self.assertNotIn("context_protocol", old)
+
+class VisibleHistoryReferenceTests(unittest.TestCase):
+    """Readable item IDs cite only the action facts displayed in history events."""
+
+    def setUp(self):
+        from agent_simulation.evaluation.customer_readable import reference_map
+        raw = source()
+        event = raw["response_input"]["short_term_memory"]["search_history"][0]
+        item = {"item_id": 99, "item_title": "历史商品", "price_raw": 320.0}
+        event["clicked_items"] = [deepcopy(item)]
+        event["purchased_items"] = [deepcopy(item)]
+        self.context = binding("C", "budgeted", raw=raw).initial_context()
+        self.reference_map = reference_map
+        self.record = trajectory(self.context)
+        self.record["rationale"]["evidence_refs"]["knowledge"] = ["item:99"]
+        self.sync_rationale(self.record)
+        self.history_refs = {f["field"]: ref for ref, f in self.context["facts"].items()
+                             if f["kind"] == "history"}
+
+    def sync_rationale(self, record):
+        record["messages"][-1]["content"] = json.dumps(
+            {"rationale": record["rationale"], "action": record["final_action"]},
+            ensure_ascii=False)
+
+    def test_visible_product_maps_to_both_displayed_action_facts(self):
+        self.assertEqual(set(self.reference_map(self.context)["item:99"]),
+                         {self.history_refs["clicked_items"], self.history_refs["purchased_items"]})
+
+    def test_hidden_event_product_does_not_get_an_alias(self):
+        view = readable_view(self.context)
+        view["history_events"] = []
+        self.assertNotIn("item:99", self.reference_map(self.context, view))
+
+    def test_hidden_action_field_does_not_get_an_alias(self):
+        view = readable_view(self.context)
+        del view["history_events"][0]["purchased_items"]
+        self.assertEqual(self.reference_map(self.context, view)["item:99"],
+                         [self.history_refs["clicked_items"]])
+
+    def test_visible_item_must_belong_to_its_source_fact(self):
+        view = readable_view(self.context)
+        view["history_events"][0]["clicked_items"] = [{"item_id": 999}]
+        view["history_events"][0]["purchased_items"] = []
+        self.assertNotIn("item:999", self.reference_map(self.context, view))
+
+    def test_query_candidate_snapshot_aliases_keep_their_fact_kinds(self):
+        mapping = self.reference_map(self.context)
+        expected = {"query": {"query"}, "item:4": {"product", "background"},
+                    "item:9": {"background"}, "item:99": {"history"}}
+        for alias, kinds in expected.items():
+            self.assertEqual({self.context["facts"][ref]["kind"] for ref in mapping[alias]},
+                             kinds)
+
+    def test_visible_history_only_product_passes_end_to_end(self):
+        self.assertTrue(check_evidence(self.record)["accepted"])
+
+    def test_history_actor_and_strict_cutoff_are_still_checked(self):
+        for mutation in ("actor", "time"):
+            bad = deepcopy(self.record)
+            fact = bad["evidence_context"]["facts"][self.history_refs["purchased_items"]]
+            if mutation == "actor":
+                fact["actor_id"] = 999
+            else:
+                fact["time_index"] = self.context["history_cutoff_exclusive"]
+            checked = check_evidence(bad)
+            self.assertFalse(checked["accepted"])
+            self.assertIn("actor" if mutation == "actor" else "non-prior", checked["detail"])
+
+    def test_query_with_added_text_is_still_an_illegal_alias(self):
+        bad = deepcopy(self.record)
+        bad["rationale"]["evidence_refs"]["stimulus"] = ["query: SECRET TARGET"]
+        self.sync_rationale(bad)
+        checked = check_evidence(bad)
+        self.assertFalse(checked["accepted"])
+        self.assertEqual(checked["detail"], "Unknown readable evidence reference")
+
+    def test_unshown_product_is_rejected_end_to_end(self):
+        bad = deepcopy(self.record)
+        bad["rationale"]["evidence_refs"]["knowledge"] = ["item:999"]
+        self.sync_rationale(bad)
+        self.assertFalse(check_evidence(bad)["accepted"])
