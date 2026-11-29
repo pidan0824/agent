@@ -77,7 +77,9 @@ def prepare_comparison(records, observed, reviews=None):
                           if row.get("action_mode") == "single_item" else
                           action_output("response", displayed_ids=row["candidate_item_ids"])["final_schemas"][0])
                 final = strict_json(messages[-1]["content"])
-                validate_arguments(final, teacher_output([schema], customer_ekb=True))
+                from agent_simulation.evaluation.customer_readable import ekb_version
+                validate_arguments(final, teacher_output([schema], customer_ekb=True,
+                                                         customer_ekb_version=ekb_version(t)))
                 spans = json_field_spans(messages[-1]["content"])
                 if spans["rationale"][0] > spans["action"][0]:
                     reasons.append("action_precedes_rationale")

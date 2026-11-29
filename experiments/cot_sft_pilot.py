@@ -37,7 +37,7 @@ def decision_request(case, style):
     direct = stage == "query" or style == "direct"
     if frozen and direct:
         return deepcopy(frozen)
-    context = case.get("context", {})
+    context = case.get("evidence_context", case.get("context", {})) if role == "customer" else case.get("context", {})
     displayed = [p["item_id"] for p in context.get("candidate_context", [])]
     schemas = ([frozen["final_schema"]] if frozen else
         action_output(stage, displayed_ids=displayed if stage == "response" else None,
@@ -59,6 +59,25 @@ def decision_request(case, style):
                 concise_seller_instructions, agentic_seller_instructions)
             instructions = concise_seller_instructions() if style == "concise" else agentic_seller_instructions()
         output = teacher_output(schemas, customer_ekb=role == "customer")
+    if role == "customer" and stage == "response" and context.get("context_protocol") == "readable-v1":
+        from agent_simulation.evaluation.customer_readable import (
+            ekb_version, COMPACT_EKB_VERSION, compact_instructions, instructions as readable_instructions, CUSTOMER_RULES)
+        version = ekb_version(context)
+        output = schemas[0] if direct else teacher_output(schemas, customer_ekb=True, customer_ekb_version=version)
+        instructions = (compact_instructions(context["readable_stage"], direct=direct,
+                            single=case.get("action_mode") == "single_item")
+                        if version == COMPACT_EKB_VERSION else
+                        CUSTOMER_RULES + "\n" + readable_instructions(context["readable_stage"], concise=style=="concise"))
+        messages = deepcopy(frozen["messages"]) if frozen else [
+            {"role": "system", "content": ""}, {"role": "user", "content": encode_context(context)}]
+        messages[0] = {"role": "system", "content": instructions}
+        return {"messages": messages, "tools": [], "final_schema": output}
+    if role == "seller" and context.get("seller_view_version"):
+        from agent_simulation.evaluation.seller_readable import readable_view, instructions as seller_readable_instructions
+        instructions = seller_readable_instructions(direct=direct)
+        messages = [{"role": "system", "content": instructions + "\nReturn only JSON. Schema: " + dump(output)},
+                    {"role": "user", "content": dump(readable_view(context))}]
+        return {"messages": messages, "tools": [], "final_schema": output}
     if frozen:
         messages = deepcopy(frozen["messages"])
         messages[0] = {"role": "system", "content": instructions + "\nReturn only JSON. Schema: " + dump(output)}
@@ -264,12 +283,18 @@ def quality(case, action, rationale, messages, style, semantic_review=None):
     if case["role"]=="customer":
         if case["stage"]=="query":
             return {"accepted":False,"reason":"queries_use_observed_actions"}
+        context = case.get("evidence_context", case.get("context", {}))
+        if context.get("context_protocol") == "readable-v1":
+            trajectory.update(context_protocol="readable-v1", evidence_context=deepcopy(context))
         exact=all(set(action[k])==set(case["target"][k]) for k in ("clicked_item_ids","purchased_item_ids"))
         evidence=check_evidence(trajectory)
         references = rationale.get("evidence_refs", {})
         cited = any(references.get(stage) for stage in ("stimulus","knowledge","evaluation"))
         return {"accepted":exact and evidence["accepted"] and (style=="direct" or cited),
                 "exact_action":exact,"has_cited_evidence":cited,"evidence":evidence}
+    if case.get("context", {}).get("seller_view_version"):
+        trajectory.update(seller_view_version=case["context"]["seller_view_version"],
+                          evidence_context=deepcopy(case["context"]))
     evidence=check_seller_evidence(trajectory) if style!="direct" else {"accepted":True}
     directions=seller_action_quality(action,case["target"],case["previous_prices"])
     predicted={p["item_id"]:p["price_raw"] for p in action["prices"]}
@@ -387,6 +412,12 @@ def export(args):
             scene_id=case.get("scene_id",case["case_id"]),tools=[],
             messages=req["messages"]+[{"role":"assistant","content":dump(case["target"])}])
         meta.update({k:deepcopy(case[k]) for k in ("target","action_mode","evaluation_protocol","source_response_target","candidate_item_ids") if k in case})
+        if case["role"] == "customer":
+            customer_context = case.get("evidence_context", case.get("context", {}))
+            if customer_context.get("context_protocol") == "readable-v1":
+                from agent_simulation.evaluation.customer_readable import ekb_version
+                meta.update(context_protocol="readable-v1", evidence_context=deepcopy(customer_context),
+                            rationale_schema=ekb_version(customer_context))
         rows_by_role[case["role"]].append(meta)
     counts={role:{"observed":len(values),"rationale":0} for role,values in rows_by_role.items()}
     passed_seller_cases = []
@@ -418,6 +449,15 @@ def export(args):
                 trajectory_id=digest([case["case_id"],identity["model"],row["messages"]]),
                 scene_id=case.get("scene_id",case["case_id"]),tools=[],messages=row["messages"],evidence_quality=verdict,semantic_review=review)
             meta.update({k:deepcopy(case[k]) for k in ("target","action_mode","evaluation_protocol","source_response_target","candidate_item_ids") if k in case})
+            if case["role"] == "customer":
+                customer_context = case.get("evidence_context", case.get("context", {}))
+                if customer_context.get("context_protocol") == "readable-v1":
+                    from agent_simulation.evaluation.customer_readable import ekb_version
+                    meta.update(context_protocol="readable-v1", evidence_context=deepcopy(customer_context),
+                                rationale_schema=ekb_version(customer_context))
+            if case.get("context", {}).get("seller_view_version"):
+                meta.update(seller_view_version=case["context"]["seller_view_version"],
+                            evidence_context=deepcopy(case["context"]))
             rows_by_role[case["role"]].append(meta)
             counts[case["role"]]["rationale"]+=1
             if case["role"] == "seller" and case.get("context", {}).get("context_protocol") == "seller-change-v1":

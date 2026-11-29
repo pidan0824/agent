@@ -90,4 +90,6 @@ def observed_seller_context(state, features, history, *, protocol="legacy", sign
     if protocol == "seller-change-v1":
         from agent_simulation.evaluation.seller_signals import upgrade_seller_context
         result = upgrade_seller_context(result, history, signal_policy)
+        from agent_simulation.evaluation.seller_readable import mark_readable
+        result = mark_readable(result)
     return result

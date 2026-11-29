@@ -262,6 +262,7 @@ def fixed_response_requests(response_input, *, history_limit=10, history_token_b
     """Use the exact fixed curation prompts and schemas in controlled evaluation."""
     from agent_simulation.agents.agentic import initial_agentic_request, teacher_output
     from agent_simulation.evaluation.trajectories import trajectory_messages
+    from agent_simulation.evaluation.customer_readable import ekb_version
     result = {}
     for style in ("direct", "ekb"):
         theory = style == "ekb"
@@ -274,5 +275,6 @@ def fixed_response_requests(response_input, *, history_limit=10, history_token_b
         messages, tools, _ = initial_agentic_request(messages, [], AgenticOptions(max_model_calls=1, theory=theory),
             omit_runtime_budget=binding.response_context_protocol == "readable-v1")
         result[style] = {"messages": messages, "tools": tools,
-                        "final_schema": teacher_output(schemas, customer_ekb=True) if theory else schemas[0]}
+                        "final_schema": teacher_output(schemas, customer_ekb=True,
+                            customer_ekb_version=ekb_version(binding.initial_context())) if theory else schemas[0]}
     return binding.initial_context(), result

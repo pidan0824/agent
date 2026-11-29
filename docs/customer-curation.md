@@ -1673,3 +1673,133 @@ prepare.py、generate.py、analyze.py、validate_frozen_inputs.py、finalize.py�
 引用修正独立报告：tmp/visible-history-reference-audit-20261129/report-final.json。
 后续应优先约束合法引用输出、单独诊断无动作和购买判断、减少解释冗余；
 本轮没有改动这些提示或新增模型实验，DPO继续等待。
+
+
+### Customer budgeted 可读上下文与紧凑 EKB（2026-11-29，任务2c）
+
+仅新建的readable-v1/budgeted上下文使用内部展示版本customer-v3；legacy默认、frozen、
+无展示版本的旧readable和customer-v2侧录均保留原渲染路径。版本存在内部sidecar，
+不展示给模型。customer-v3绑定ekb-compact-v1，旧版绑定ekb-v1；严格按版本校验，
+不把旧字段随意改为可选。旧96次GPU诊断输入及输出不更新、不重新生成。
+
+新user顺序profile→behavior_features→history_events→prior_interacted_products→query→
+candidate_shop（有共同店铺时）→candidate_context。统计只呈现历史搜索、有点击搜索、
+有购买搜索三个整数，其余统计在sidecar保留。每候选删除恒为unknown的current_price_status，
+历史价格统一为historical_price={price_raw,time_index}或“未知”，候选属性按标题、品牌、
+二级类目、三级类目排列，价格独立置于该候选上；店铺信息继续可还原。
+
+CoT只输出stimulus、knowledge、evaluation、evidence_refs。三段意义分别为具体需求、
+候选与历史属性对应、最强备选比较并分别一句点击/购买判断。没有新增输出evaluation子结构。
+去掉stimulus_factors/knowledge_factors/evaluation_style，减少输出结构冗余。
+引用仍分三段，合法query/event:<id>/item:<id>，新budgeted不接受snapshot。
+旧frozen仍支持snapshot，旧轨迹按原协议校验。全中文系统提示四段见examples原文。
+
+规则对照（只指定删除/结构变化项不保留，其余合并后保留）：
+
+| 原规则 | 新位置与处理 |
+|---|---|
+| 来源价格原值、货币单位未确认；missing不是0；time_index非日历 | 数据说明第1句，合并保留 |
+| 快照与事件重叠不可相加；保留列表次数非终身；未显示历史可能有行为 | 数据说明第2句，合并保留 |
+| 历史价格非当前、非用户确实见价；商品自己的价格；未知不可排名但可选 | 数据说明第3句，合并保留 |
+| 共用店铺/例外店铺；不同ID即使同标题也不可互换 | 数据说明第4句，保留 |
+| 预测记录行为，不把本次动作当已知；相关不等于点击；购买不必有点击；可空动作 | 任务，合并重复条款 |
+| 候选动作范围、单商品场景至多一个不同ID | 任务按实际action_mode说明，解码schema继续强约束 |
+| 中文解释、保留原词和ID；短解释优先具体比较 | 解释要求，保留并按新三段职责调整句数 |
+| 解释非真实想法、允许暂定动机但不可替代对应/改事实 | 解释要求，保留 |
+| 不编造属性、交互、当前价格 | 解释要求，保留 |
+| 查询需求/历史偏好对应具体候选属性；同类目不能区分商品 | knowledge/evaluation职责，保留 |
+| 比较最强未选项、解释差异为何相关、不罗列每个候选 | evaluation职责，保留 |
+| 单候选不造备选；不可区分时说明不确定，不虚构差异 | 解释要求，保留 |
+| 不确定不自动无动作；无历史购买不等于未来不买 | 解释要求，保留 |
+| 同ID历史交互重要、结合当前查询和差异、非本次一定点击 | C阶段保留；A/B仍保留原次数熟悉规则，保持分阶段可比较 |
+| “不能机械地选次数最多；不要把短列表构造当行为规则” | 按用户要求删除，不再暴露构造方式 |
+| 原stimulus复述查询、factors/style必填/默认Unknown | 按用户要求重定义三段并删除三个输出字段，不属事实保护规则丢失 |
+| JSON不加Markdown；先解释后动作及引用 | 输出与引用，保留 |
+| 三段evidence_refs；历史行为引event、属性/快照交互引item；引用不证明偏好 | 输出与引用，保留；明确query字面量只是既有合法ID规则的说明 |
+| snapshot when full lists shown | 新budgeted无列表，提示与校验都去除；旧frozen保留 |
+| 原作者未精简提示与项目覆盖规则重复 | 新budgeted统一使用上述项目四段规则；原作者文件不改、旧路径仍用原协议 |
+
+依赖处理：teacher_output/validate_teacher_final新增customer_ekb_version，默认ekb-v1；
+trajectories正式生成将同一版本用于解码schema、响应校验和轨迹记录；
+fixed_response_requests同步学生CoT请求schema；readable_check校验compact字段及原来源；
+customer_cot.prepare_comparison按sidecar版本严格读取原答案并保留原训练文本。
+OptionPredictor不依赖被删字段，原样传rationale；compact_sources统一分派至新版视图，
+mock概率调用测试验证不会重新引入旧字段。FrozenPredictionBinding复用原sidecar。
+pilot decision_request/quality/export补Customer readable sidecar传递，避免新版输入搭旧schema
+或导出后按legacy检查；旧自治agents/customer路径不进入本协议，因此未改。
+
+45条离线（原history11+review34）：所有保留事实往返、用户归属/历史时间/价格时间通过。
+历史45/45≤2048。history11输入token中位/P90/最大由3268/3685/3744到2840/3205/3251；
+review34由3657.5/4109.1/4383到3227.5/3646.7/3880；逐场景差值中位分别-431/-436。
+价格及历史条目未截断，鞋例和外套例原输入保存在examples/。
+旧45份budgeted-C模型视图仍一致；旧96次实际输入可读，95个原有效输出旧schema通过，
+原1个无效输出保留不修复。所有数字只是离线长度/协议验证，尚未验证模型效果或生成提速。
+本任务未调用模型、训练或启动GPU服务。产物tmp/customer-context-2c-20261129/。
+
+正式新增6项compact回归：严格新旧schema、旧v2渲染、字段顺序/统计/价格/规则、
+mock正式生成解码与校验一致、mock概率输入、pilot sidecar/检查，以及实际CoT对照导出
+保留解释（其中schema兼容和视图合并在一项测试）。readable原27+新增6=33通过；
+加customer_cot 14项共47通过、0失败、0错误、0跳过，日志tests-final-verified.log。
+pilot导出同时支持case.evidence_context与case.context两种入口，将版本与sidecar写入元数据。
+
+
+### Seller 可读上下文与变价幅度审计（2026-11-29）
+
+仅在新建 seller-change-v1 上下文加 seller_view_version=seller-readable-v1；legacy 默认不变，
+已有无展示版本的 seller-change-v1 产物仍按原格式读取。内部保留完整 canonical 来源、
+signal_policy、拟合身份与旧 hash；模型仅看到投影视图。正式 pilot 的 request/quality/export
+及 trajectory_messages/generate_trajectory 均接入同一投影和来源 sidecar。
+
+改动：
+- 新 evaluation/seller_readable.py：可读投影、报价段压缩、间隔、可见来源引用与验证。
+- evaluation/seller_context.py：新 seller-change-v1 上下文标记展示版本。
+- evaluation/seller_quality.py：有版本的轨迹分派，旧轨迹保持原校验。
+- evaluation/trajectories.py 和 experiments/cot_sft_pilot.py：Seller 专属提示、输入、sidecar与导出接入。
+- 新 tests/evaluation/test_seller_readable.py：11项测试。
+
+去掉模型可见 behavior_features.products 重复信息、policy/hash/limitations 等说明；
+独有历史中位价和变价比例保留到 quote 的 historical_summary。报价连续同值按 price_raw/count/
+start_time_index/end_time_index 合并，未知值打断合并；所有非零曝光/点击/购买保留原时点。
+增加 cutoff-last_observed_time_index，明确不是日历时长；观测期间同价不代表未观测区间未变。
+同店活动明确分母、涨跌数和最早前报价时点，标识前次报价是否早于窗口。
+不足或缺失 traffic 不展示；missing_category 的 market 不展示且没有引用名。
+单商品用 [quote]/[shop]/[market]，多商品用 [quote:ID] 等，避免歧义。
+
+引用先检查原始来源 hash、时间、用户和商品归属、sidecar与实际输入逐值相等，
+再仅用可见投影生成每商品/每块独立证据块，映射到 hash 复用旧校验。
+quote 不映射全上下文，不暴露其他商品、隐藏市场或不足流量。
+旧机械校验仅检查来源与原文一致性，不能判断自然语言中的价格/属性推断是否真实。
+测试验证来源隔离，不把它表述为语义判断已解决。
+
+320条冻结cohort来自上一轮traffic修正后的cases（fit128/dev64/audit128）。
+全部保持标签；严格过去/归属、压缩观测次数、所有非零行为、direct与CoT视图一致、
+目标修改不影响输入、引用夹具验证均320/320通过。真实Qwen3 tokenizer计数：
+旧输入中位/P90/最大2538.5/2879.2/3043，新1660.5/1864.3/2088；
+配对差值中位-911.5，最大-785，最小-1103。78条展示流量，264条展示市场。
+示例seller:15319:235542:592691从1982降至1012 tokens；quote与shop两引用，market缺失不分配。
+
+涨价80条的幅度分布：<0.5% 7，0.5–1% 0，1–5% 7，>5% 66；
+降价80条：3、3、12、62。绝对幅度中位上涨17.66%、下跌20.04%。
+<1%合计13/160（8.125%），这批cohort并不是大多数涨跌由极小变化构成。
+边界为[0,0.5%)、[0.5%,1%)、[1%,5%]、(5%,∞)，160条不变单独统计。
+“类似取整”的操作性定义：绝对相对变化<1%、新价格是原值网格10/100/1000整数倍、
+原价不是该网格整数倍且变化小于网格；多网格命中只计一条。仅1/160，正是8990→9000
+（上涨0.1112%）。这是算术模式，不能证明商家取整意图，也未确认货币单位。
+本轮不改标签；建议先把<1%作为诊断分层保留，敏感性分析再讨论容差。
+极大幅度也存在（上涨最大7060%、下跌最大99.912%），宜核对规格/报价异常，不能先当正常调价。
+
+Seller相关测试30通过、0失败、0错误（11新增+19既有），日志tests-final.log。
+产物tmp/seller-readable-20261129/含report.json、cases.jsonl、requests.jsonl、details.jsonl、
+audit.py、manifest.json、example-request.json、example-view.json及测试日志。
+所有改动仅项目内，无模型调用、训练、GPU、进程操作。
+未验证教师质量、预测收益或训练收益；320条是冻结分层cohort，不能外推全Train比例。
+
+
+联合回归：evaluation全量278通过、0失败/错误。额外agents全量250运行，
+246通过、0断言失败、4错误；4错误均为旧向量缓存超预算，涉及2条历史检索
+和2条RealBGE测试，均在模型加载前拒绝。对应测试与检索/cache/BGE源码相对
+本轮前HEAD逐字未变，证明及日志见tmp/customer-context-2c-20261129/agents-cache-errors.json
+和integrated-agents.log。没有修改生产缓存或为通过测试启动BGE。未将这4项记为通过。
+本轮无教师调用/GPU/训练，上一轮96次诊断仍是旧版本结果，新版效果待另行受控验证。
+
+直接受影响的Customer/Seller agentic测试20通过、0失败/错误（包含在上述agents全量中，不重复计数）。

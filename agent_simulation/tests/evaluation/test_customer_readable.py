@@ -34,6 +34,9 @@ def binding(stage="A", policy="frozen", raw=None):
 
 def trajectory(ctx):
     r = rationale()
+    from agent_simulation.evaluation.customer_readable import ekb_version
+    if ekb_version(ctx) == "ekb-compact-v1":
+        r = {k: v for k, v in r.items() if k in ("stimulus", "knowledge", "evaluation", "evidence_refs")}
     r["evidence_refs"] = {"stimulus": ["query"], "knowledge": ["item:9"], "evaluation": ["item:4"]}
     action = {"clicked_item_ids": [4], "purchased_item_ids": []}
     return {"stage": "response", "role": "customer", "response_style": "ekb", "context_protocol": "readable-v1",
@@ -265,7 +268,7 @@ class ReadableTests(unittest.TestCase):
         _, messages = trajectory_messages(binding("C", "budgeted"), role="customer", stage="response", theory=True)
         self.assertNotIn("submit prices", messages[0]["content"])
         self.assertNotIn("business 30-day", messages[0]["content"])
-        self.assertIn("currency and unit are unconfirmed", messages[0]["content"])
+        self.assertIn("货币和单位未确认", messages[0]["content"])
 
     def test_shared_candidate_shop_can_be_restored_without_changing_attributes(self):
         raw = source()
@@ -389,3 +392,109 @@ class VisibleHistoryReferenceTests(unittest.TestCase):
         bad["rationale"]["evidence_refs"]["knowledge"] = ["item:999"]
         self.sync_rationale(bad)
         self.assertFalse(check_evidence(bad)["accepted"])
+
+
+class CompactBudgetedTests(unittest.TestCase):
+    def test_new_and_saved_versions_have_distinct_strict_schemas(self):
+        from agent_simulation.agents.agentic import teacher_output
+        from agent_simulation.evaluation.customer_readable import ekb_version
+        current = binding("C", "budgeted").initial_context()
+        previous = deepcopy(current); previous["_readable_view_version"] = "customer-v2"
+        action_schema = {"type": "object"}
+        for ctx, compact in ((current, True), (previous, False), (binding("C").initial_context(), False)):
+            schema = teacher_output([action_schema], customer_ekb=True, customer_ekb_version=ekb_version(ctx))
+            r = trajectory(ctx)["rationale"]
+            validate_arguments({"rationale": r, "action": {}}, schema)
+            bad = deepcopy(r)
+            if compact: bad["evaluation_style"] = "Unknown"
+            else: bad.pop("evaluation_style")
+            with self.assertRaises(ValueError):validate_arguments({"rationale": bad, "action": {}}, schema)
+        self.assertIn("observed", readable_view(previous)["behavior_features"])
+        self.assertNotIn("observed", readable_view(current)["behavior_features"])
+
+    def test_order_stats_price_and_rules_are_compact_without_mutating_sidecar(self):
+        ctx = binding("C", "budgeted").initial_context(); before = deepcopy(ctx)
+        view = readable_view(ctx)
+        self.assertEqual(list(view), [k for k in ("profile", "behavior_features", "history_events",
+            "prior_interacted_products", "query", "candidate_shop", "candidate_context") if k in view])
+        self.assertEqual(set(view["behavior_features"]), {"history_events", "requests_with_clicks", "requests_with_purchases"})
+        for p in view["candidate_context"]:
+            self.assertNotIn("current_price_status", p)
+            self.assertNotIn("price_raw", p["attributes"])
+            self.assertTrue(p["historical_price"] == "未知" or set(p["historical_price"]) == {"price_raw", "time_index"})
+        _, messages = trajectory_messages(binding("C", "budgeted"), role="customer", stage="response", theory=True)
+        system = messages[0]["content"]
+        for marker in ("数据说明", "任务", "解释要求", "输出与引用", "点击判断", "购买判断"):
+            self.assertIn(marker, system)
+        for removed in ("短列表", "snapshot when", "不能机械地选次数最多"):
+            self.assertNotIn(removed, system)
+        self.assertEqual(ctx, before)
+
+    def test_compact_generation_uses_same_schema_at_decode_validate_and_check(self):
+        b = binding("C", "budgeted"); t = trajectory(b.initial_context()); seen = []
+        async def complete(request, call_id):
+            seen.append(request)
+            validate_arguments(json.loads(t["messages"][-1]["content"]), request["final_schema"])
+            return deepcopy(t["messages"][-1])
+        generated = asyncio.run(generate_trajectory(b, SimpleNamespace(model="fixture", seed=1, acomplete=complete),
+            role="customer", actor_id=7, stage="response", record_id=11, source_split="train",
+            catalog_identity="fixture", options=AgenticOptions(max_model_calls=1), sample_index=0))
+        self.assertEqual(generated["status"], "ok")
+        self.assertEqual(generated["rationale_schema"], "ekb-compact-v1")
+        self.assertTrue(generated["evidence_quality"]["accepted"])
+        self.assertNotIn("evaluation_style", generated["rationale"])
+        bad = deepcopy(generated); bad["rationale"]["evaluation_style"] = "Unknown"
+        bad["messages"][-1]["content"] = json.dumps({"rationale": bad["rationale"], "action": bad["final_action"]})
+        self.assertFalse(check_evidence(bad)["accepted"])
+
+    def test_compact_probability_input_keeps_rationale_and_actual_view(self):
+        b = binding("C", "budgeted"); r = trajectory(b.initial_context())["rationale"]
+        client = SimpleNamespace(tokenizer=TOKENIZER, model="fixture", http=Mock())
+        client.http.post.side_effect = RuntimeError("captured")
+        with patch("agent_simulation.evaluation.customer_filtering.prompt_tokens", return_value=[1]) as capture:
+            with self.assertRaisesRegex(RuntimeError, "captured"):
+                OptionPredictor(client).score(b, {"rationale": r, "trace": {"tools": []}})
+        value = json.loads(capture.call_args_list[0].args[0][1]["content"])
+        self.assertEqual(value["context"], readable_view(b.initial_context()))
+        self.assertEqual(value["rationale"], r)
+        self.assertNotIn("evaluation_style", value["rationale"])
+
+    def test_pilot_compact_sidecar_selects_prompt_schema_and_evidence_checker(self):
+        from experiments.cot_sft_pilot import decision_request, quality
+        b = binding("C", "budgeted"); ctx = b.initial_context(); t = trajectory(ctx)
+        case = {"role": "customer", "stage": "response", "evidence_context": ctx, "target": t["final_action"]}
+        request = decision_request(case, "concise")
+        validate_arguments(json.loads(t["messages"][-1]["content"]), request["final_schema"])
+        self.assertIn("输出与引用", request["messages"][0]["content"])
+        verdict = quality(case, t["final_action"], t["rationale"], request["messages"] + [t["messages"][-1]], "concise")
+        self.assertTrue(verdict["accepted"])
+
+    def test_compact_cot_release_keeps_schema_and_nonzero_explanation(self):
+        from agent_simulation.evaluation.customer_cot import prepare_comparison
+        from agent_simulation.evaluation.customer_filtering import combine_observed_sft
+        raw = source()
+        action = {"clicked_item_ids": [4], "purchased_item_ids": []}
+        raw["response_target"] = action
+        b = binding("C", "budgeted", raw=raw)
+        t = trajectory(b.initial_context())
+        _, prompt = trajectory_messages(b, role="customer", stage="response", theory=True)
+        prompt, _, _ = initial_agentic_request(prompt, [], AgenticOptions(max_model_calls=1), omit_runtime_budget=True)
+        t.update(trajectory_id="readable-teacher", source_split="train", status="ok", actor_id=7,
+                 source_request_id=11, scene_id="11", dataset_manifest_sha256="fixture",
+                 initial_state_id="readable-state", candidate_item_ids=[4, 5], tools=[],
+                 action_mode="multi_item", target=action, prompt=prompt,
+                 messages=prompt + [t["messages"][-1]])
+        observed = observed_action_rows(raw, 11, "train", "fixture", policies=("full",),
+                    history_token_budget=10000, tokenizer=TOKENIZER,
+                    response_context_protocol="readable-v1", readable_stage="C", readable_history_policy="budgeted")
+        self.assertEqual(len(combine_observed_sft([], [], observed)), 2)
+        reviews = {t["trajectory_id"]: {"trajectory_id": t["trajectory_id"],
+            "messages_sha256": digest(t["messages"]), "verdict": "pass",
+            "reason": "Offline fixture only", "reviewer": "test"}}
+        records = [{"source_split": "train", "variant": "strong", "trajectory": t}]
+        direct, cot, report, _, _ = prepare_comparison(records, observed, reviews)
+        self.assertEqual(report["rationale_scenes"], 1)
+        self.assertEqual(cot[-1]["messages"], t["messages"])
+        self.assertEqual(direct[-1]["messages"][1:-1], cot[-1]["messages"][1:-1])
+
+        self.assertNotIn("evaluation_style", json.loads(cot[-1]["messages"][-1]["content"])["rationale"])

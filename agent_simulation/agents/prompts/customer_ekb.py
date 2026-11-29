@@ -70,3 +70,10 @@ Historical catalog prices do not prove this user saw those prices.
 Absence of a behavior in the supplied history means only no record in that window.
 This request's clicks and purchases are predictions, not already observed facts.
 """ + _CHOICE_NOTE + EVIDENCE_NOTE
+
+
+COMPACT_EKB_SCHEMA = {"type": "object", "properties": {
+    "stimulus": _TEXT, "knowledge": _TEXT, "evaluation": _TEXT,
+    "evidence_refs": EVIDENCE_SCHEMA},
+    "required": ["stimulus", "knowledge", "evaluation", "evidence_refs"],
+    "additionalProperties": False}

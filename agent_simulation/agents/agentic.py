@@ -208,7 +208,7 @@ async def run_agentic_workflow(*, messages, tools, complete, execute_tool, valid
         raise
 
 
-def teacher_output(action_schemas, *, customer_ekb=False):
+def teacher_output(action_schemas, *, customer_ekb=False, customer_ekb_version="ekb-v1"):
     """Final action envelope; Customer theory runs use the structured EKB contract."""
     schema = {"type": "object", "properties": {
         "rationale": {"type": "object", "properties": {
@@ -220,13 +220,17 @@ def teacher_output(action_schemas, *, customer_ekb=False):
         "action": action_schemas[0] if len(action_schemas) == 1 else {"anyOf": action_schemas}},
         "required": ["rationale", "action"], "additionalProperties": False}
     if customer_ekb:
-        from agent_simulation.agents.prompts.customer_ekb import EKB_SCHEMA
-        schema["properties"]["rationale"] = deepcopy(EKB_SCHEMA)
+        from agent_simulation.agents.prompts.customer_ekb import EKB_SCHEMA, COMPACT_EKB_SCHEMA
+        require(customer_ekb_version in ("ekb-v1", "ekb-compact-v1"), "Unknown Customer rationale schema")
+        schema["properties"]["rationale"] = deepcopy(
+            COMPACT_EKB_SCHEMA if customer_ekb_version == "ekb-compact-v1" else EKB_SCHEMA)
     return schema
 
 
-def validate_teacher_final(value, action_schemas, *, trace, validate_action=None, customer_ekb=False):
-    validate_arguments(value, teacher_output(action_schemas, customer_ekb=customer_ekb))
+def validate_teacher_final(value, action_schemas, *, trace, validate_action=None, customer_ekb=False,
+                           customer_ekb_version="ekb-v1"):
+    validate_arguments(value, teacher_output(action_schemas, customer_ekb=customer_ekb,
+                                               customer_ekb_version=customer_ekb_version))
     action = deepcopy(value["action"])
     if "prices" in action:
         ids = [quote["item_id"] for quote in action["prices"]]

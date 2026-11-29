@@ -145,9 +145,17 @@ def trajectory_messages(binding, *, role, stage, theory):
                        if not direct else "Return only the action JSON. ")
         output_note += ("Choose at most one distinct candidate across clicked_item_ids and purchased_item_ids."
                         if single else "Return clicked_item_ids and purchased_item_ids from the candidates.")
+        from agent_simulation.evaluation.customer_readable import ekb_version, COMPACT_EKB_VERSION, compact_instructions
+        if ekb_version(context) == COMPACT_EKB_VERSION:
+            instructions = compact_instructions(context["readable_stage"], direct=direct, single=single)
+            output_note = ""
         schema_text = ""
     else:
         schema_text = encoded(output)
+    if role == "seller" and context.get("seller_view_version"):
+        from agent_simulation.evaluation.seller_readable import readable_view, instructions as seller_readable_instructions
+        instructions = seller_readable_instructions()
+        context = readable_view(context)
     messages = [{"role": "system", "content": instructions + "\n" + output_note + schema_text},
                 {"role": "user", "content": encode_context(context) if role == "customer" else encoded(context)}]
     return schemas, messages
@@ -158,8 +166,11 @@ async def generate_trajectory(binding, model, *, role, actor_id, stage, record_i
     """No target argument: the generator receives only the frozen input binding."""
     schemas, messages = trajectory_messages(binding, role=role, stage=stage, theory=options.theory)
     direct = role == "customer" and (stage == "query" or not options.theory)
+    from agent_simulation.evaluation.customer_readable import ekb_version
+    rationale_version = ekb_version(binding.initial_context()) if role == "customer" else "ekb-v1"
     final_schema = schemas[0] if direct else teacher_output(
-        schemas, customer_ekb=role == "customer" and options.theory)
+        schemas, customer_ekb=role == "customer" and options.theory,
+        customer_ekb_version=rationale_version)
     initial_state_id = digest([catalog_identity, role, actor_id, stage, record_id, binding.fingerprint])
     trajectory_id = digest([initial_state_id, options.theory, getattr(model, "model", "teacher"),
                             getattr(model, "seed", None), sample_index])
@@ -181,8 +192,13 @@ async def generate_trajectory(binding, model, *, role, actor_id, stage, record_i
         if getattr(binding, "response_context_protocol", "legacy") == "readable-v1":
             frozen_context = binding.initial_context()
             record.update(context_protocol="readable-v1", readable_stage=frozen_context["readable_stage"],
-                          evidence_context=deepcopy(frozen_context))
+                          evidence_context=deepcopy(frozen_context), rationale_schema=rationale_version)
         record["candidate_item_ids"] = [p["item_id"] for p in binding.displayed]
+    if role == "seller" and getattr(binding, "context_protocol", "legacy") == "seller-change-v1":
+        frozen_context = binding.initial_context()
+        if frozen_context.get("seller_view_version"):
+            record.update(seller_view_version=frozen_context["seller_view_version"],
+                          evidence_context=deepcopy(frozen_context))
     if role == "seller":
         record["previous_prices"] = {str(p["item_id"]): p["last_valid_price_raw"]
                                       for p in binding.features["products"]}
@@ -196,7 +212,8 @@ async def generate_trajectory(binding, model, *, role, actor_id, stage, record_i
             validate_arguments(value, schemas[0])
             return deepcopy(value)
         return validate_teacher_final(value, schemas, trace=trace,
-                                      customer_ekb=role == "customer" and options.theory)
+                                      customer_ekb=role == "customer" and options.theory,
+                                      customer_ekb_version=rationale_version)
 
     try:
         record["final_action"] = await run_agentic_workflow(

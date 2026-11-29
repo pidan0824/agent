@@ -16,7 +16,9 @@ time_index is an ordering clock, not a calendar duration.
 """
 HISTORY_PRODUCT_FIELDS = ("item_id", "item_title", "brand_name", "category_level2_name",
                           "category_level3_name", "seller_name", "price_raw")
-BUDGETED_VIEW = "customer-v2"
+BUDGETED_VIEW = "customer-v3"
+PREVIOUS_BUDGETED_VIEW = "customer-v2"
+COMPACT_EKB_VERSION = "ekb-compact-v1"
 _MODEL_METADATA = {"snapshot_detail_selection", "history_scope", "background_history_scope",
                    "memory_status", "information_mode", "history_token_budget",
                    "context_protocol", "readable_stage", "readable_history_policy",
@@ -58,6 +60,33 @@ def customer_budget_view(view):
                     p["attributes"].pop("seller_id", None)
                     p["attributes"].pop("seller_name", None)
     return value
+
+
+def compact_budget_view(view):
+    value = customer_budget_view(view)
+    observed = value.get("behavior_features", {}).get("observed", {})
+    value["behavior_features"] = {key: observed[key] for key in
+        ("history_events", "requests_with_clicks", "requests_with_purchases") if key in observed}
+    for p in value["candidate_context"]:
+        attrs = p["attributes"]
+        price = ({"price_raw": attrs.pop("price_raw"),
+                  "time_index": p["historical_price_time_index"]}
+                 if "price_raw" in attrs else "未知")
+        order = ("item_title", "brand_name", "category_level2_name", "category_level3_name")
+        p["attributes"] = {**{key: attrs[key] for key in order if key in attrs},
+                           **{key: val for key, val in attrs.items() if key not in order}}
+        p["historical_price"] = price
+        for key in ("current_price_status", "historical_price_status", "historical_price_time_index"):
+            p.pop(key, None)
+    order = ("profile", "behavior_features", "history_events", "prior_interacted_products",
+             "query", "candidate_shop", "candidate_context")
+    return {key: value[key] for key in order if key in value}
+
+
+def ekb_version(value):
+    """Old saved sidecars and trajectories keep their original schema."""
+    context = value.get("evidence_context", value)
+    return COMPACT_EKB_VERSION if context.get("_readable_view_version") == BUDGETED_VIEW else "ekb-v1"
 
 
 def readable_view(context):
@@ -120,7 +149,9 @@ def readable_view(context):
                        if k not in ("fact_ref", "item_id")}})
         products.append(p)
     view["candidate_context"] = products
-    return customer_budget_view(view) if c.get("_readable_view_version") == BUDGETED_VIEW else view
+    if c.get("_readable_view_version") == BUDGETED_VIEW:
+        return compact_budget_view(view)
+    return customer_budget_view(view) if c.get("_readable_view_version") == PREVIOUS_BUDGETED_VIEW else view
 
 
 def reference_map(context, view=None):
@@ -310,6 +341,9 @@ def readable_check(trajectory):
                 value.get("action") == trajectory["final_action"], "Readable original transcript mismatch")
         from agent_simulation.agents.schemas import validate_arguments
         from agent_simulation.evaluation.customer_evidence import EVIDENCE_SCHEMA
+        if ekb_version(context) == COMPACT_EKB_VERSION:
+            from agent_simulation.agents.prompts.customer_ekb import COMPACT_EKB_SCHEMA
+            validate_arguments(trajectory["rationale"], COMPACT_EKB_SCHEMA)
         validate_arguments(trajectory["rationale"]["evidence_refs"], EVIDENCE_SCHEMA)
         mapping = reference_map(context, view)
         mapped = deepcopy(trajectory["rationale"])
@@ -330,3 +364,33 @@ def readable_check(trajectory):
     except (ValueError, KeyError, TypeError, StopIteration) as exc:
         return {"accepted": False, "status": "failed", "reasons": ["invalid_readable_evidence"],
                 "detail": str(exc)}
+
+
+def compact_instructions(stage, *, direct=False, single=False):
+    """Budgeted v3 wording; frozen/v2 instructions remain reproducible."""
+    data = """数据说明
+价格保留来源原值，货币和单位未确认；缺失表示未知，不是零。time_index只表示先后顺序，不是日历时长。
+历史快照与搜索事件可能重叠，不要把次数相加；次数只限保留列表，未显示的历史可能还有其他行为。
+历史价格不代表当前报价，也不证明用户当时见过该价格；只使用对应商品自己的价格，未知价不能参与高低比较，但商品仍可选择。
+候选的共同店铺见candidate_shop，单独标注的店铺为例外；标题相同的不同item_id不能互换。
+
+任务
+根据给定事实预测本次记录的点击和购买，两者是待预测动作；相关不等于点击，点击和购买分开判断，购买不必伴随记录的点击，两者都可为空。
+"""
+    choice = ("点击和购买合计最多选择一个不同的候选商品。" if single else
+              "点击和购买的商品ID必须来自本次候选。")
+    if direct:
+        return data + choice + "\n\n输出\n仅输出动作JSON：clicked_item_ids和purchased_item_ids，不附解释。"
+    counts = ("同一商品的历史点击和购买是重要依据，需结合当前查询和候选之间的差异判断；历史交互不等于本次一定点击。"
+              if stage == "C" else "历史交互次数表示熟悉程度，不构成选择次数最多商品的规则。")
+    return data + choice + "\n\n解释要求\n" + counts + """
+用中文简短解释，保留原查询、商品措辞和ID。解释是可能的行为解释，不是用户真实想法；可提出相关动机假设，但不能替代偏好与属性的比较，不能编造商品属性、交互或当前价格。
+stimulus用一句写本次具体需求，结合查询和能说明需求的历史事件；knowledge用一至两句说明具体候选ID与历史条目哪些属性一致或不同。
+evaluation先比较选中项与最强备选，说明哪项差异与用户需求有关，再分别用一句给出点击判断和购买判断；不罗列全部候选，所有候选共有的类目不构成选某件的理由。
+仅有一个候选时不要编造备选；证据无法区分候选时说明不确定性，不编造差异。不确定不自动意味着无动作，历史未购买也不意味着本次不购买。
+
+输出与引用
+仅输出JSON，先rationale后action。rationale仅包含stimulus、knowledge、evaluation、evidence_refs，不输出factors或style。
+evidence_refs保留stimulus、knowledge、evaluation三个数组，只引用可见的query、event:<事件编号>、item:<商品ID>；query是字面量，不附搜索词。
+历史搜索和行为引用event，商品属性或快照交互引用item；先写解释再给支持该解释的引用。引用只证明来源可用，不证明偏好推断成立。
+"""

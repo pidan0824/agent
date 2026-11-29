@@ -34,6 +34,9 @@ def seller_action_quality(action, target, previous, *, tolerance=0.0):
 
 
 def check_seller_evidence(trajectory):
+    if trajectory.get("seller_view_version"):
+        from agent_simulation.evaluation.seller_readable import check_readable_evidence
+        return check_readable_evidence(trajectory)
     available = set()
     for message in trajectory.get("messages", []):
         if message.get("role") not in ("user", "tool"):
