@@ -1530,3 +1530,71 @@ datasets扩大回归运行156项：145个方法成功、1个失败方法、9个�
 （10条错误含同一方法两个子测试）、1跳过。错误为旧向量缓存预算超限，
 调用次数断言已加载修改前HEAD的curation代码复现；未清理旧缓存或修改无关逻辑。
 原始日志和计数更正保留。统一报告见tmp/offline-protocols-verification-20261128/report.json。
+
+
+### Seller 流量标记只在实际可见观测存在时展示（2026-11-29）
+
+Seller新协议的流量评估改为只使用上下文中实际展示的recent_quote_observations，
+不从未展示的完整事件历史补流量。近期窗口没有报价记录，或展示记录的曝光字段全缺失，
+不添加traffic_evidence，也不添加“流量不足”的重复标记。真实数值0仍是观测，
+会保留曝光0并按原fit阈值标insufficient；部分记录缺失也不伪装成完整流量。
+旧legacy仍为默认，旧signal policy字段无需迁移、阈值和fit校准来源未改。
+自身变价/历史长度、同店活动、市场事实不变；证据ID按新实际内容重算。
+
+320条离线重建确认：旧242个insufficient全部因近期窗口没有自身报价记录，
+并非观测到0曝光。修正后242条不再展示流量块；78条仍展示实际可见曝光，
+且达到原拟合阈值1。该阈值不代表需求可识别。
+去除traffic_evidence及随内容变化的证据ID后，320条其余上下文逐项一致；
+目标、分区、动作监督均保留，direct/CoT事实视图一致，严格过去来源和引用检查通过。
+此cohort没有真实0曝光的近期窗口，0/missing和部分缺失区别由单测覆盖。
+
+完整输入token旧中位/P90/最大2609.5/2925.3/3043，
+新2538.5/2879.2/3043；配对变化中位-88，最大+8（可见块scope和hash token长度变化），
+全部可在8192内预留768输出。该结果只是展示修正和长度核对，未验证预测收益。
+
+新增4项回归；Seller/上下文/pilot相关31项通过、0失败、0错误。
+无模型/GPU/训练，无进程操作。产物在tmp/seller-traffic-visibility-20261129/，
+含report.json、320条cases.jsonl、逐条details、原policy逐字副本、audit.py、
+manifest、verification与tests.log；旧产物未覆盖。
+
+
+### datasets 缓存回归核查（2026-11-29）
+10条缓存错误来自合约测试意外使用生产默认缓存。环境没有设置MEMORY_VECTOR_CACHE或
+MEMORY_VECTOR_CACHE_GIB，默认路径runs/retrieval_cache/vectors-v2.sqlite3已有7,730,733,056字节、
+1,887,386个4096字节页；原有2GiB预算仅允许524,288页。SQLite无法将max_page_count降到
+现有page_count以下，故预算防护主动拒绝。vector_cache.py自最初a7f90b5快照未改；
+BGE加载/分块代码曾修订，但default_encoder及LocalBGE构造缓存配置的AST与最初快照一致，
+并且错误在缓存read处、尚未进入模型加载/分块。不属于新上下文/采样协议引入。
+在独立新建的超限玩具缓存中，最初代码和当前代码均复现同样的拒绝，防护未放宽。
+旧7.2GiB文件没有清理、重建或修改。
+
+只修改测试fixture：CatalogFixture/MarketFixture使用fixture私有临时VectorCache与透明字符直方图
+encoder，不加载神经模型；不再依赖生产缓存状态。旧selection断言也在修改前代码复现，
+原因是观测监督、生成各读取一次相同的冻结ID，测试误把两次固定读取当作随机重抽。
+更新后验证两阶段ID均为[11,12]、随机选择被禁止、每ID的三条导出及真实query/response标签正确，
+而非仅把请求次数改为4。生产curation选择逻辑未改。
+完整datasets硬性禁止真实BGE模型加载：156运行、155成功、0失败、0错误、1跳过；
+禁止的真实BGE加载尝试0。该编码器只验证合约，不代表BGE语义质量。
+生产旧缓存仍不适配2GiB预算，后续生产任务须显式使用新的兼容缓存路径；本轮没有改预算。
+产物tmp/dataset-cache-regression-20261129/含来源证明、预算防护复现、完整测试日志和脚本。
+
+
+### 新候选协议上的48场景教师对照冻结（2026-11-29，生成进行中）
+
+使用interaction-matched-v1已重建的fit场景，两臂候选/目标完全相同，
+仅上下文使用legacy或readable-v1 C+budgeted。48个场景来自43个父请求，
+分层no_action12/click_only24/purchase_only4/both8；fit仅有4条purchase_only，全部纳入。
+原11诊断场景中fit可用的8条全部纳入；父请求254183、392266不在fit，不越界补入。
+其中7条正例在事件历史有交互，8条含历史交互过的干扰项，两组单独计分。
+
+先冻结scene IDs/hash、cases/hash、两臂实际requests/hash及每层3条审查样本，再启动服务。
+scene IDs SHA256=680105fbf21bf5461a2d332469ee5ce9428c5e47b664e65a733b3a8bdceba831。
+每臂48条全部保留，审查抽样每臂12条、两臂同一组场景，在输出前按固定hash选定。
+用户在确认当前显存后明确授权本轮GPU1；启动前GPU0不足、GPU1约95GiB空闲。
+Qwen3-32B BF16、temperature0、seed20261129、768输出、单服务单并发；
+每场景两臂紧邻调用，奇偶场景轮换先后顺序。两臂context_limit均16384，
+因为legacy最长8802 tokens，不能为了套8192上限而删除旧格式超长样本。
+readable最长4331 tokens。没有训练或DPO，结果尚未完成，不声明收益。
+
+产物tmp/teacher-context-comparison-20261129/，含frozen-manifest.json、cases.jsonl、
+requests.jsonl、service/及逐调用原始日志。后续append完整结果，不覆盖冻结输入。

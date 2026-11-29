@@ -37,7 +37,8 @@ def case(context, label="keep"):
 
 class SellerChangeTests(unittest.TestCase):
     def test_own_change_interval_length_and_magnitude(self):
-        own, shop = change_signals(history(),seller_id=7,item_id=4,cutoff=10,policy=policy())
+        own, shop = change_signals(history(),seller_id=7,item_id=4,cutoff=10,policy=policy(),
+                                   traffic_observations=[r for r in history() if r["item_id"]==4])
         self.assertEqual((own["history_observation_count"],own["valid_quote_observation_count"]),(4,3))
         self.assertEqual(own["observations_since_last_change"],1)
         self.assertEqual(own["last_change"]["direction"],"up")
@@ -45,6 +46,43 @@ class SellerChangeTests(unittest.TestCase):
         self.assertEqual((own["last_change"]["before_time_index"],own["last_change"]["after_time_index"]),(1,3))
         self.assertEqual(own["traffic_evidence"]["exposures"],2)
         self.assertEqual(own["traffic_evidence"]["interpretation"],"流量数据不足，不支持推断")
+
+    def test_no_window_or_all_missing_visible_traffic_omits_assessment(self):
+        own_history = [r for r in history() if r["item_id"] == 4]
+        for visible in ([], [own_history[0]], [dict(own_history[-1], exposure_records=None)]):
+            own, _ = change_signals(own_history, seller_id=7, item_id=4, cutoff=10, policy=policy(),
+                                    traffic_observations=visible)
+            with self.subTest(visible=visible):
+                self.assertNotIn("traffic_evidence", own)
+
+    def test_visible_zero_exposure_is_data_and_keeps_insufficient_marker(self):
+        own_history = [r for r in history() if r["item_id"] == 4]
+        shown = [dict(own_history[-1], exposure_records=0)]
+        own, _ = change_signals(own_history, seller_id=7, item_id=4, cutoff=10, policy=policy(),
+                                traffic_observations=shown)
+        self.assertEqual(own["traffic_evidence"]["exposures"], 0)
+        self.assertEqual(own["traffic_evidence"]["known_exposure_observations"], 1)
+        self.assertEqual(own["traffic_evidence"]["status"], "insufficient")
+
+    def test_partially_missing_visible_traffic_does_not_pass_threshold(self):
+        own_history = [r for r in history() if r["item_id"] == 4]
+        shown = [dict(own_history[-1], exposure_records=100),
+                 dict(own_history[-1], time_index=6, exposure_records=None)]
+        own, _ = change_signals(own_history, seller_id=7, item_id=4, cutoff=10, policy=policy(),
+                                traffic_observations=shown)
+        self.assertEqual(own["traffic_evidence"]["exposures"], 100)
+        self.assertEqual(own["traffic_evidence"]["status"], "insufficient")
+
+    def test_hidden_history_exposures_do_not_create_visible_traffic(self):
+        state, hs, features = fixture()
+        old = observed_seller_context(state, features, hs)
+        old["owned_products"][0]["recent_quote_observations"] = [
+            {"time_index": 8, "price_raw": 22, "price_status": "observed"}]
+        hs.append(dict(hs[-1], time_index=8, exposure_records=100))
+        new = upgrade_seller_context(old, hs, policy())
+        self.assertNotIn("traffic_evidence", new["owned_products"][0]["quote_evidence"])
+        self.assertNotIn("exposure_records",
+                         new["owned_products"][0]["quote_evidence"]["recent_quote_observations"][0])
 
     def test_shop_known_predecessor_denominator_and_zero_data(self):
         own, shop = change_signals(history(),seller_id=7,item_id=4,cutoff=10,policy=policy())

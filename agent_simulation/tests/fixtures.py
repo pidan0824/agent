@@ -16,6 +16,8 @@ from agent_simulation.environment.market import MarketEnvironment
 class MarketFixture:
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
+        from agent_simulation.tests.retrieval_fixture import fixture_retrieval
+        self._fixture_retrieval_encoder = fixture_retrieval(self, self.temp.name)
         self.cfg = Config("fixture", Path(self.temp.name), {}, 1)
         self.c = connect(self.cfg)
         profile = dict(
@@ -76,6 +78,7 @@ class MarketFixture:
     def tearDown(self):
         self.runtime.close()
         self.c.close()
+        self._fixture_retrieval_encoder.close()
         self.temp.cleanup()
 
 

@@ -55,7 +55,8 @@ def fit_signal_policy(fit_rows, *, window_size=10000):
             "scope": "Descriptive traffic sufficiency convention, not validated demand identifiability"}
 
 
-def change_signals(history, *, seller_id, item_id, cutoff, policy):
+def change_signals(history, *, seller_id, item_id, cutoff, policy, traffic_observations=()):
+    """Price evidence uses authorized history; traffic is limited to shown quote rows."""
     validate_signal_policy(policy)
     groups = defaultdict(list)
     for row in history:
@@ -91,16 +92,21 @@ def change_signals(history, *, seller_id, item_id, cutoff, policy):
         "no_change_status": None if last else "未观察到变价；起点以前及未观测区间未知",
         "history_length_note": "Change evidence depends on observation count and coverage; no calendar-duration claim."}
     start = max(0, cutoff-policy["window_size"])
-    traffic = window_exposures(history, item_id, cutoff, policy["window_size"])
-    sufficient = (traffic["exposures"] is not None and
-                  traffic["known_exposure_observations"] == traffic["observations"] and
-                  traffic["exposures"] >= policy["exposure_min"])
-    own_evidence["traffic_evidence"] = {
-        **traffic, "window": {"start_inclusive": start, "end_exclusive": cutoff},
-        "exposure_min": policy["exposure_min"], "status": "meets_fitted_exposure_threshold" if sufficient else "insufficient",
-        "interpretation": ("Traffic is descriptive; does not establish causal demand or elasticity." if sufficient
-                           else "流量数据不足，不支持推断"),
-        "scope": "Retained quote-event exposure records; do not add source 30-day snapshots."}
+    for row in traffic_observations:
+        require(row["item_id"] == item_id and type(row["time_index"]) is int and
+                0 <= row["time_index"] < cutoff, "Foreign or non-prior visible traffic")
+    traffic = window_exposures(traffic_observations, item_id, cutoff, policy["window_size"])
+    # An absent window / wholly missing exposure field is not an observation of zero.
+    # Only add an assessment when at least one numeric exposure is already shown.
+    if traffic["known_exposure_observations"]:
+        sufficient = (traffic["known_exposure_observations"] == traffic["observations"] and
+                      traffic["exposures"] >= policy["exposure_min"])
+        own_evidence["traffic_evidence"] = {
+            **traffic, "window": {"start_inclusive": start, "end_exclusive": cutoff},
+            "exposure_min": policy["exposure_min"], "status": "meets_fitted_exposure_threshold" if sufficient else "insufficient",
+            "interpretation": ("Traffic is descriptive; does not establish causal demand or elasticity." if sufficient
+                               else "流量数据不足，不支持推断"),
+            "scope": "Visible retained quote-event exposure records only; do not add source 30-day snapshots."}
     known, missing, up, down = 0, 0, 0, 0
     ending_times, previous_times = [], []
     for peer, records in groups.items():
@@ -138,13 +144,15 @@ def upgrade_seller_context(context, history, policy):
     require(type(actor) is int, "Missing Seller signal owner")
     for product in result["owned_products"]:
         item = product["item_id"]
-        signals, shop = change_signals(history, seller_id=actor, item_id=item, cutoff=cutoff, policy=policy)
         quote = {key: product.pop(key) for key in (
             "last_observed_price_raw", "last_observed_time_index", "last_valid_reference",
             "price_status", "recent_quote_observations") if key in product}
         if "recent_quote_observations" not in quote and "recent_quote_observations" in result:
             require(len(result["owned_products"]) == 1, "Ambiguous legacy own quote observations")
             quote["recent_quote_observations"] = result.pop("recent_quote_observations")
+        visible_traffic = [dict(row, item_id=item) for row in quote.get("recent_quote_observations", [])]
+        signals, shop = change_signals(history, seller_id=actor, item_id=item, cutoff=cutoff, policy=policy,
+                                       traffic_observations=visible_traffic)
         quote.update(signals)
         product["quote_evidence"] = with_evidence_id(quote)
         product["same_shop_activity"] = with_evidence_id(shop)

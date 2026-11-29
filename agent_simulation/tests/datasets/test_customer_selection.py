@@ -145,10 +145,25 @@ class SceneSelectionTests(unittest.TestCase):
                    side_effect=AssertionError("must not redraw")), redirect_stdout(io.StringIO()):
             curate(["--dataset",str(dataset),"--selection",str(selection),"--candidate-policies","full",
                     "--output",str(self.root/"out"),"--samples","1","--sft-only"])
-        self.assertEqual([call.args[0] for call in data.catalog.request.call_args_list],[11,12])
+        # The frozen selection is read once for observed supervision, then once
+        # for generation. Re-reading those IDs is not a new random selection.
+        requested = [call.args[0] for call in data.catalog.request.call_args_list]
+        self.assertEqual(requested[:2], [11, 12])
+        self.assertEqual(requested[2:], [11, 12])
+        self.assertTrue(all(call.kwargs.get("all_prior") is True
+                            for call in data.catalog.request.call_args_list))
         rows = [json.loads(line) for line in (self.root/"out/sft.jsonl").read_text().splitlines()]
         self.assertEqual({row["source_request_id"] for row in rows},{11,12})
         self.assertEqual(len(rows),6)
+        for identity in (11, 12):
+            selected_rows = [row for row in rows if row["source_request_id"] == identity]
+            self.assertEqual(len(selected_rows), 3)
+            observed_rows = [row for row in selected_rows if row["response_style"] == "direct"]
+            self.assertEqual({row["stage"] for row in observed_rows}, {"query", "response"})
+            for row in selected_rows:
+                final = json.loads(row["messages"][-1]["content"])
+                expected = source[row["stage"] + "_target"]
+                self.assertEqual(final if row["response_style"] == "direct" else final["action"], expected)
 
     def test_old_time_window_is_not_silently_used_as_full_train(self):
         (self.root/"manifest.json").write_text(json.dumps({"time_window_experiment":{"fraction":.05}}))

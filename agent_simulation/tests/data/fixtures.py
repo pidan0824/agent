@@ -32,6 +32,8 @@ class CatalogFixture:
     @classmethod
     def setUpClass(cls):
         cls.temp = tempfile.TemporaryDirectory()
+        from agent_simulation.tests.retrieval_fixture import fixture_retrieval
+        cls._fixture_retrieval_encoder = fixture_retrieval(cls, cls.temp.name, class_scope=True)
         cls.root = Path(cls.temp.name)
         products = [
             dict(
@@ -122,6 +124,7 @@ class CatalogFixture:
 
     @classmethod
     def tearDownClass(cls):
+        cls._fixture_retrieval_encoder.close()
         cls.temp.cleanup()
 
     def setUp(self):
