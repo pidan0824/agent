@@ -184,7 +184,8 @@ def report(root):
             selected_ids={r["case_id"] for r in selected}
             queue=[]
             for row in rows:
-                queue.append({**row,"messages_sha256":digest(row["trajectory"]["messages"]),
+                queue.append({**row,"raw_output":logs[row["case_id"]+":answer_conditioned"].get("raw_output"),
+                    "messages_sha256":digest(row["trajectory"]["messages"]),
                     "selected_for_human_review":row["case_id"] in selected_ids,
                     "independent_human_review":"pending","labels":{key:None for key in (
                         "candidate_specific_difference","only_category_match","factual_error","price_comparison_compliant",

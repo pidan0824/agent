@@ -155,3 +155,27 @@ class EvidenceAssessmentTests(unittest.TestCase):
         else:
             with self.assertRaisesRegex(ValueError,"Ambiguous"):
                 student_training_messages(t,t["final_action"])
+
+    def test_seller_lists_evidence_before_hypothesis(self):
+        _,request=self.seller()
+        properties=list(request["final_schema"]["properties"]["rationale"]["properties"])
+        self.assertEqual(properties,["claims","evidence","hypothesis","uncertainty"])
+
+    def test_short_unique_outgoing_claims_preserve_old_six_claim_reading(self):
+        _,request=self.customer()
+        schema=request["final_schema"]["properties"]["rationale"]["properties"]["claims"]
+        self.assertEqual(schema["maxItems"],3)
+        self.assertTrue(schema["uniqueItems"])
+        for branch in schema["items"]["oneOf"]:
+            if "term" in branch["properties"]:
+                self.assertEqual(branch["properties"]["term"]["maxLength"],16)
+        _,seller=self.seller()
+        self.assertEqual(seller["final_schema"]["properties"]["rationale"]["properties"]["claims"]["maxItems"],2)
+        view=self.view()
+        item={"type":"history_action","item_id":1,"action":"click"}
+        old={"claims":[deepcopy(item) for _ in range(6)]}
+        self.assertEqual(validate_claims(old,view,"customer"),[])
+        narrowed=claims_schema(view,"customer")
+        narrowed.update(maxItems=3,uniqueItems=True)
+        self.assertEqual(validate_claims(old,view,"customer",declared_schema=narrowed),["invalid_claims_schema"])
+        self.assertEqual(validate_claims({"claims":[item,item]},view,"customer",declared_schema=narrowed),["invalid_claims_schema"])

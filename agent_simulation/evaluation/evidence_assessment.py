@@ -168,8 +168,18 @@ def assessment_student_request(request, role):
         require(len(view.get("owned_products", [])) == 1 and "quote" in view["owned_products"][0],
                 "Assessment requires readable seller-change-v1")
     rationale = result["final_schema"]["properties"]["rationale"]
-    rationale["properties"] = {"claims": claims_schema(view, role), **rationale["properties"]}
+    outgoing_claims = claims_schema(view, role)
+    outgoing_claims.update(maxItems=3 if role=="customer" else 2, uniqueItems=True)
+    if role=="customer":
+        for branch in outgoing_claims["items"]["oneOf"]:
+            if "term" in branch["properties"]:
+                branch["properties"]["term"]["maxLength"]=16
+    rationale["properties"] = {"claims": outgoing_claims, **rationale["properties"]}
     rationale["required"] = ["claims"] + rationale["required"]
+    if role == "seller":
+        rationale["properties"] = {key:rationale["properties"][key] for key in
+                                   ("claims","evidence","hypothesis","uncertainty")}
+        rationale["required"] = list(rationale["properties"])
     result["rationale_protocol"] = VERSION
     require(result["messages"][0]["role"] == "system", "Expected explicit student system instructions")
     system = result["messages"][0]["content"]
@@ -182,10 +192,11 @@ claims最多6条；类型、字段、合法ID由解码schema约束。自由文�
 价格只写历史原值，不写元；未知历史价不是用户不信任，不代表用户看到的价格缺失。
 引用只能使用本次可见ID；仅输出rationale和action JSON，先rationale后action。
 """
+    text = text.replace("claims最多6条", f"claims最多{3 if role=='customer' else 2}条，不重复")
     if role == "customer":
         text += """
 rationale包含claims、stimulus、knowledge、evaluation、evidence_refs。stimulus写需求，knowledge评估证据，evaluation下结论。
-history_action只陈述展示的过去点击/购买；candidate_title_has/lacks逐字核对候选标题，不编造属性。
+history_action只陈述展示的过去点击/购买；candidate_title_has/lacks逐字核对候选标题，term最多16字，只写用于比较的短词，不抄整段标题，不编造属性。
 先比较选中项与最强备选，不能仅用共有类目；分不出差异就承认不足，点击与购买分别说明。
 未展示不等于从未发生；无历史购买不代表本次不买，购买不必有记录的点击。
 无动作不要求证明所有候选都不合适。不确定不自动意味着无动作；基础率只描述这批历史搜索，不代表本次必然行为。
@@ -251,12 +262,14 @@ def text_checks(rationale, view, role, *, replay=False):
     return sorted(set(reasons))
 
 
-def validate_claims(rationale, view, role):
+def validate_claims(rationale, view, role, *, declared_schema=None):
     claims = rationale.get("claims")
     if claims is None:
         return ["missing_claims"]
     try:
         validate_arguments(claims, claims_schema(view, role))
+        if declared_schema is not None:
+            validate_arguments(claims, declared_schema)
     except (ValueError, TypeError, KeyError):
         return ["invalid_claims_schema"]
     index = history_index(view) if role == "customer" else {}
@@ -316,7 +329,8 @@ def check_assessment(trajectory, *, replay=False):
     view = visible_input(request)
     role = trajectory["role"]
     rationale = trajectory["rationale"]
-    structural = validate_claims(rationale, view, role)
+    declared=request.get("final_schema",{}).get("properties",{}).get("rationale",{}).get("properties",{}).get("claims")
+    structural = validate_claims(rationale, view, role, declared_schema=declared)
     text = text_checks(rationale, view, role, replay=replay)
     probes = legacy_text_probes(rationale, view, role, trajectory["final_action"])
     # Replay missing claims is schema incompatibility; do not count it as semantic detection.

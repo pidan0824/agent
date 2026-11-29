@@ -1945,3 +1945,91 @@ Task12首批实际调用发现Customer readable_check仍按旧compact schema拒�
 中同时检查真实来源校验。evaluation303项再次通过。模型输入与原始输出不变，不重新调用；
 最终报告对所有输出统一离线重算来源及声明校验，另写rechecked-outputs.jsonl和源/结果哈希，
 保留outputs.jsonl中的原始生成时判定。导出也重新核对新协议资格，不信任序列化资格字段。
+
+### Task 12 固定96场景诊断与最终输出约束（2026-11-29）
+
+同一批Task10 Customer48+Seller48 fit场景，各answer_conditioned一次，Qwen3-32B BF16、
+temperature0、seed20261129、输出上限768、单并发，无重试。模型调用96次已完成，
+服务启动到停止2910.4秒（48.5分钟），调用耗时合计2858.7秒。自己的GPU1服务已退出，
+GPU1显存回到0，其他GPU0进程未操作。没有项目训练、DPO或正式训练文件导出。
+
+| 角色/门控组 | 尝试 | 合规输出 | 来源检查通过 | 联合机械通过 | 可进入语义审查 |
+| --- | --- | --- | --- | --- | --- |
+| Customer explainable | 27 | 25 | 25 | 18 | 18 |
+| Customer ambiguous | 21 | 20 | 20 | 8 | 0 |
+| Seller explainable | 28 | 28 | 28 | 23 | 23 |
+| Seller ambiguous | 20 | 20 | 20 | 11 | 0 |
+
+联合机械含来源、claims真实性及新增文字检查，仍不代表解释可信。只有有信号组41条
+可进入语义审查；ambiguous的19条机械通过仍为诊断。Customer3条无效分别为1条输出
+截断、2条引用数组重复元素；不是3条都截断。95条finish=stop，93条符合完整schema；
+这93条的正式引用ID及claims item_id非法数均0。引用enum不约束重复次数，
+uniqueItems仍由客户端校验，不能称解码禁止重复。
+
+按行为分层，Customer explainable的无动作/仅点击/仅购买/两者机械通过10/12、5/11、
+1/1、2/3；ambiguous对应无动作0条、仅点击4/13、仅购买2/3、两者2/5。
+Seller explainable不变/上涨/下跌8/10、10/11、5/7；ambiguous1/6、4/5、6/9。
+四组各选12条（共48条），按行为轮转固定哈希排序，不按输出质量挑选；
+完整队列review-<role>-<gate>.jsonl和human-review/逐条原文已导出，新增
+honestly_admits_insufficient_information标签均为null，独立人工复核pending。
+
+17条发生声明拒绝：Customer两组4/27、9/21，主要是把当前动作当成过去history_action，
+以及标题词不符；Seller两组2/28、2/20，为observation_count或shop_change数字不符。
+按本轮新规则，“结果/标签泄露”命中0；货币单位5条；长期词规则9条；
+否认既有购买历史的有限文字检查6条。各类可重叠，长期词命中可能包含缺少声明
+或保守用词限制，不能全称为事实编造。原始错误与逐claim原因见report.json。
+程序不完整核对自由段落中的类别、偏好、价格可比性和因果；没有将41条称为高质量CoT。
+
+成本实测（与同场景旧conditioned协议比较，非单因素实验）：
+Customer输出17264→28394 tokens，中位359.5→591；Seller11092→25610，中位231.5→540。
+合计28356→54004，增加90.4%。仅汇总本轮55个explainable样本的输出也有31169 tokens，
+高于旧96条合计，不能声称本轮已降本。55条子集合计调用1648.8秒，是本轮记录的求和，
+不是独立跑55条的墙钟实测。93条合规输出中Customer2条、Seller47条有重复claims；
+也有直接复制整段候选标题的情况。93条来源及新检查重放实测0.327秒，主要时间花在模型输出。
+
+据此仅修正式入口、未再调用模型：Customer最多3条claims，Seller最多2条；标题term最多16字；
+不重复声明。保留已冻结请求内的旧上限读取兼容，校验使用源事实范围及该请求自己的schema，
+不能用新上限重判旧数据。唯一性由程序校验，XGrammar转换仍会移除uniqueItems。
+同时修正Seller字段顺序为claims→evidence→hypothesis→uncertainty。
+**本轮96次使用修正前冻结的初版（最多6条/64字、Seller hypothesis在evidence前），
+所以收紧后的成本、通过率及Seller顺序效果尚未经过模型验证。**
+最终96个未来请求schema已离线XGrammar编译成功，未追加生成。
+
+最终evaluation305通过、0失败/错误（新增15项），training契约75通过、0失败/错误，
+总计380项；training仅CPU小夹具。新增测试核对新版真实来源检查、证据先于假设、
+短且唯一声明，以及冻结旧6条声明仍可读取。早期夹具遗漏system消息、Customer来源
+检查器未接受claims已修复；聚合脚本曾漏读无效输出的gate字段，改从冻结cases读取后完成，
+原始输出和初次脚本均保留。后者只影响汇总，不涉及模型重跑或输入/输出修改。
+
+Task11门控与“核心可信”的8条不一致明细：
+
+| 场景 | 门控 | 助手审查 |
+| --- | --- | --- |
+| customer:530188:no_action | explainable | 诚实但不足，不能解释都不点 |
+| customer:485725:no_action | explainable | 诚实但不足，不能解释都不点 |
+| customer:27918:positive:238403 | explainable | 偏好对应和价格单位有问题 |
+| customer:13478:no_action | explainable | 把点击写成购买 |
+| seller:1965:39574:181786 | explainable | 横截面分位被写成趋势 |
+| seller:65898:1491215:180526 | ambiguous | 承认不足的核心可信，但不满足生成预算门控 |
+| seller:140878:265831:362683 | explainable | 历史中位数不能推出3000更常见 |
+| seller:23606:954353:445654 | explainable | 类目分位不能单独支持上涨 |
+
+这些是冻结分层小集合的助手审查，不是全量Train质量估计。Seller fit的84个有信号场景中，
+67个仅靠报价次数门槛，17个有同店变价信号（其中12个也满足次数门槛），
+因此门控不等于有方向/幅度证据。Customer同样存在仅有词法差异却无法解释动作的场景。
+
+主要代码文件及作用：evaluation/evidence_assessment.py（新协议、门控、claims、文字检查）；
+teacher_modes.py（教师私有条件和导出隔离）；customer_readable.py（新schema来源校验）；
+customer_cot.py（配对导出版本分派）；datasets/trajectory.py（保留版本元数据）；
+experiments/evidence_assessment.py（离线审计、门控准备、诊断报告）；
+experiments/answer_conditioned.py（复用调用/导出并重算资格）；
+tests/evaluation/test_evidence_assessment.py与本说明。旧blind和legacy默认不改。
+
+产物：
+- tmp/evidence-assessment-audit-20261129/：fit-gates.jsonl、replay.jsonl、report.json、
+  gate-signal-summary.json、entry-contract-audit.json，旧96条缺claims不计作检出收益。
+- tmp/evidence-assessment-gated-entry-20261129/：96个动作请求/目标、55个CoT请求的离线准备证明。
+- tmp/evidence-assessment-diagnostic-20261129/：冻结输入、96份实际调用、原始outputs、
+  rechecked-outputs及哈希、report.json、cost-and-redundancy.json、checker-timing.json、
+  call-contract-audit.json、四组审查队列与48份便读原文；production-bounds-check/为最终上限编译。
+所有改动及新产物仅项目内，旧产物未覆盖，已保存原始生成时来源判定及独立重算判定。
