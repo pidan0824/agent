@@ -34,7 +34,8 @@ from agent_simulation.inference.requests import load_tokenizer, ContextCapacityE
 
 def observed_action_rows(request, identity, split, dataset_identity, *, bundle=None, policies=None,
                          history_token_budget=None, tokenizer=None, context_cache=None,
-                         response_context_protocol="legacy", readable_stage="A", readable_history_policy="budgeted"):
+                         response_context_protocol="legacy", readable_stage="A", readable_history_policy="budgeted",
+                         evidence_display=False, compact_prompt=False):
     """Observed actions use prepared child scenes; explicit raw protocols keep full labels."""
     if split != "train":
         return []
@@ -49,7 +50,8 @@ def observed_action_rows(request, identity, split, dataset_identity, *, bundle=N
         binding = CurationTools(adapted, stage, mode="fixed", theory=False,
                                history_token_budget=history_token_budget, tokenizer=tokenizer, context_cache=context_cache,
                                response_context_protocol=response_context_protocol,
-                               readable_stage=readable_stage, readable_history_policy=readable_history_policy)
+                               readable_stage=readable_stage, readable_history_policy=readable_history_policy,
+            evidence_display=evidence_display, compact_prompt=compact_prompt)
         schemas, prompt = trajectory_messages(binding, role="customer", stage=stage, theory=False)
         prompt, _, _ = initial_agentic_request(prompt, [], AgenticOptions(max_model_calls=1, theory=False),
             omit_runtime_budget=binding.response_context_protocol == "readable-v1")
@@ -133,6 +135,8 @@ def parser():
     p.add_argument("--cot-sft", action="store_true",
                    help="Stage fixed teacher outputs for reviewed CoT/action-only comparison; no automatic SFT export")
     p.add_argument("--response-context-protocol", choices=("legacy", "readable-v1"), default="legacy")
+    p.add_argument("--evidence-display", action="store_true", help="Input-only candidate evidence and relevance-prioritized history (readable C budgeted)")
+    p.add_argument("--compact-prompt", action="store_true", help="Short Customer instructions, independent of evidence display")
     p.add_argument("--readable-stage", choices=("A", "B", "C"), default="A")
     p.add_argument("--readable-history-policy", choices=("frozen", "budgeted"), default="budgeted")
     p.add_argument("--cot-preset", choices=["original", "lightweight"], default="original",
@@ -361,7 +365,8 @@ def main(argv=None):
                                    concise=args.cot_preset == "lightweight",
                                    history_token_budget=args.history_token_budget, tokenizer=data.tokenizer,
                                    context_cache=context_cache, response_context_protocol=args.response_context_protocol,
-                                   readable_stage=args.readable_stage, readable_history_policy=args.readable_history_policy)
+                                   readable_stage=args.readable_stage, readable_history_policy=args.readable_history_policy,
+                    evidence_display=args.evidence_display, compact_prompt=args.compact_prompt)
             options = AgenticOptions(max_model_calls=1 if mode == "fixed" else args.max_model_calls,
                                      max_tool_calls=args.max_tool_calls, theory=use_theory)
             async def one(sample):
@@ -427,7 +432,8 @@ def main(argv=None):
                     policies=args.candidate_policies, history_token_budget=args.history_token_budget,
                     tokenizer=data.tokenizer, context_cache=context_cache,
                     response_context_protocol=args.response_context_protocol, readable_stage=args.readable_stage,
-                    readable_history_policy=args.readable_history_policy))
+                    readable_history_policy=args.readable_history_policy,
+                    evidence_display=args.evidence_display, compact_prompt=args.compact_prompt))
             observed_text = "".join(encoded(row) + "\n" for row in observed)
             observed_path = args.output / "observed-actions.jsonl"
             if observed_path.exists():
@@ -443,7 +449,8 @@ def main(argv=None):
                 jobs, budget_report = budget_scenes(jobs, args.teacher_budget, args.seed, audit,
                     history_token_budget=args.history_token_budget, tokenizer=data.tokenizer,
                     context_cache=context_cache, response_context_protocol=args.response_context_protocol,
-                    readable_stage=args.readable_stage, readable_history_policy=args.readable_history_policy)
+                    readable_stage=args.readable_stage, readable_history_policy=args.readable_history_policy,
+                    evidence_display=args.evidence_display, compact_prompt=args.compact_prompt)
             (args.output / "teacher-budget.json").write_text(encoded(budget_report) + "\n")
 
         with (args.output / "records.jsonl").open("w") as output:

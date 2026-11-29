@@ -100,7 +100,8 @@ def scene_evidence(binding):
 
 
 def budget_scenes(jobs, budget, seed, audit, *, history_token_budget=None, tokenizer=None, context_cache=None,
-                  response_context_protocol="legacy", readable_stage="A", readable_history_policy="budgeted"):
+                  response_context_protocol="legacy", readable_stage="A", readable_history_policy="budgeted",
+                         evidence_display=False, compact_prompt=False):
     """Top evidence within behavior/domain strata, round-robin allocation.
 
     Labels are used only for coverage strata. Priority uses visible inputs only.
@@ -117,7 +118,8 @@ def budget_scenes(jobs, budget, seed, audit, *, history_token_budget=None, token
         features = scene_evidence(CurationTools(adapted, stage, mode=mode, concise=True,
             history_token_budget=history_token_budget, tokenizer=tokenizer, context_cache=context_cache,
             response_context_protocol=response_context_protocol, readable_stage=readable_stage,
-            readable_history_policy=readable_history_policy))
+            readable_history_policy=readable_history_policy,
+            evidence_display=evidence_display, compact_prompt=compact_prompt))
         scene_id = str(candidate.get("scene_id", identity))
         stratum = (candidate["domain"], behavior_stratum(adapted["response_target"]))
         priority = (not features["single_candidate"],

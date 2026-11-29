@@ -149,6 +149,9 @@ def trajectory_messages(binding, *, role, stage, theory):
         if ekb_version(context) == COMPACT_EKB_VERSION:
             instructions = compact_instructions(context["readable_stage"], direct=direct, single=single)
             output_note = ""
+            if context.get("_compact_prompt"):
+                from agent_simulation.evaluation.customer_display import short_instructions
+                instructions = short_instructions(direct=direct, single=single)
         schema_text = ""
     else:
         schema_text = encoded(output)

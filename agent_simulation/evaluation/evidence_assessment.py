@@ -219,6 +219,10 @@ observation_count写有效报价观测数；shop_change写上涨数、下跌数�
         if n < 3:
             text += " 观测少于3次，禁止使用长期/一直/始终/多次等描述。"
     result["messages"][0]["content"] = prefix + "\n" + text
+    if role == "customer" and result.get("customer_compact_prompt"):
+        from agent_simulation.evaluation.customer_display import short_instructions
+        single = "最多选择一个" in system
+        result["messages"][0]["content"] = short_instructions(single=single, assessment=True)
     return result
 
 

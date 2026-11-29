@@ -2215,3 +2215,47 @@ response-aligned-metrics.json（与实际Response F1同定义）、gate-subgroup
 全程CPU小模型拟合；LLM调用0、无GPU、无CoT生成、无大模型训练。
 
 完整产物：tmp/shortlist-signal-baselines-20261129/。
+
+
+## Customer 证据展示与提示词压缩（2026-11-29）
+
+新增两个独立、默认关闭的开关：--evidence-display 和 --compact-prompt。
+两者限定 --response-context-protocol readable-v1 --readable-stage C --readable-history-policy budgeted；旧协议和不开开关的行为保留。
+Query 不读取当前查询、候选或标签，开关只对 Response 生效。正式入口 customer_curation 的生成、动作监督导出、教师预算筛选均传递开关；缓存和运行manifest区分设置。
+
+证据展示：新增 candidate-evidence-v1 表，仅从实际可见事实提取每个候选的字面查询词匹配、同ID过去点击/购买、历史品牌/三级类目匹配。
+所有候选使用同一规则，不调用依赖真实正例的scene_gate/pair比较；不输出推荐分数或应选结论。
+共同查询词和共同属性单列，每候选最多3条来源链接，重复历史item/action合并并优先显示快照次数；快照与事件不相加。
+先放候选同ID历史，再优先相关事件/商品，保留最多2条近期事件作为非相关背景；其他快照商品折叠为类别/数量。
+没有修改原始历史或标签，整体搜索点击/购买基础率保留；弱相关是词法/品牌/三级类目启发式，尚未验证其召回质量。
+
+提示词压缩：独立替换短任务说明，保留点击/购买区别、未知价格和历史重叠语义；格式、引用ID及claims数量仍由原schema和程序检查。
+evidence-assessment请求同样使用短提示，避免再叠加旧长规则。旧blind/legacy和未启用请求保持原行为。
+教师使用学生原始消息前缀，仅answer_conditioned尾部追加既有教师私有动作说明；证据与可见事实不因标签变化。
+动作监督和CoT监督的事实输入一致；两者输出格式指令按原有任务分别保留。
+
+离线验证：同一 interaction-matched-v1 fit349/dev48，共397条，构造4组共1588份学生输入；无模型调用、无训练。
+原48条教师场景关闭开关后请求完全一致；实际开关额外重建96份01/11输入，与对照文件完全一致。
+397条的候选属性/顺序、标签、整体历史基础率不变；每组历史均<=2048 tokens；所有新增引用都指向实际可见来源。
+每组teacher前缀与student完全一致，改变教师条件动作不改变前缀。来源/时间/用户检查保留。
+
+| 开关 | 总输入tokens中位数 | P90 | 最大值 | system中位数 | 历史中位数 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 都关闭 | 3140 | 3577.4 | 3888 | 550 | 2030 |
+| 仅证据展示 | 2591 | 3767.4 | 5162 | 550 | 956 |
+| 仅压缩提示词 | 2793 | 3230.8 | 3541 | 204 | 2030 |
+| 两者开启 | 2244 | 3421.0 | 4815 | 204 | 956 |
+
+两开关总输入中位数3140→2244（约-28.5%），但证据表带来额外成本，最大值3888→4815；不声称每条都更短。
+鞋例125619:positive:227325：展示227325快照点击6次/购买1次，227348点击1次；661798对应马丁靴历史，明确标为非同ID。
+鞋例快照详情仅展示8个相关鞋商品；6条展示搜索均为该店铺查询，餐包、快递等不再展开。其他记录保留折叠统计。
+保存全部原始输入、逐场景tokens和48个诊断场景×4组便读输入。所有数字仅表示输入变化，不表示预测/CoT质量提升。
+
+代码：evaluation/customer_display.py新增无标签证据表/短提示；customer_readable.py相关性预算与展示；customer_context.py开关/缓存；
+customer_curation.py、customer_generation.py正式入口与预算/动作监督传参；trajectories.py、evidence_assessment.py提示分派；
+tests/evaluation/test_customer_display.py新增11项：标签变更不影响输入、旧默认、独立开关、来源可见、Query隔离、缓存、
+共同属性、同商品购买证据优先及次数不相加、教师/学生前缀一致、CLI默认关闭。
+最终evaluation测试340通过、0失败/错误（新增11）；训练/生成未启动。仅修改项目内文件，旧产物未覆盖。
+产物：tmp/customer-evidence-display-20261129/，report.json、inputs.jsonl、details.jsonl、examples/、actual-switch-verification.json。
+生产入口示例（仅说明参数，本轮未执行生成）：
+python.sh -m agent_simulation.evaluation.customer_curation ... --response-context-protocol readable-v1 --readable-stage C --readable-history-policy budgeted --evidence-display --compact-prompt

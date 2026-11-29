@@ -95,7 +95,7 @@ def readable_view(context):
     c = expand_sources(deepcopy(context))
     facts = c["facts"]
     exclude = {"facts", "history_events", "candidate_context", "context_protocol",
-               "readable_stage", "readable_history_policy", "_folded_snapshot", "_readable_view_version"}
+               "readable_stage", "readable_history_policy", "_folded_snapshot", "_readable_view_version", "_evidence_display", "_compact_prompt"}
     view = {k: deepcopy(v) for k, v in c.items() if k not in exclude}
     view.update(context_protocol=PROTOCOL, readable_stage=c["readable_stage"],
                 readable_history_policy=c.get("readable_history_policy", "frozen"))
@@ -150,7 +150,11 @@ def readable_view(context):
         products.append(p)
     view["candidate_context"] = products
     if c.get("_readable_view_version") == BUDGETED_VIEW:
-        return compact_budget_view(view)
+        result = compact_budget_view(view)
+        if c.get("_evidence_display"):
+            from agent_simulation.evaluation.customer_display import evidence_table
+            result["candidate_evidence"] = evidence_table(result)
+        return result
     return customer_budget_view(view) if c.get("_readable_view_version") == PREVIOUS_BUDGETED_VIEW else view
 
 
@@ -260,6 +264,25 @@ def budget_readable(context, *, tokenizer, budget, event_limit=10):
     ordered = sorted(details, key=lambda i: (i not in candidates, ids.index(i) if i in ids else len(ids), i))
     event_ids = [e["event_id"] for e in sorted(full["history_events"],
                   key=lambda e: (e["time_index"], e["event_id"]), reverse=True)][:event_limit]
+    if full.get("_evidence_display"):
+        from agent_simulation.evaluation.customer_display import relevance
+        from agent_simulation.evaluation.customer_context import history_relevance
+        raw_candidates=[{"item_id":p["item_id"], **{k:facts[v]["value"] for k,v in p["fact_refs"].items()}}
+                        for p in full["candidate_context"]]
+        query=full.get("query","")
+        ordered=[i for i in ordered if relevance(facts[details[i]]["value"],raw_candidates,query)]
+        ordered.sort(key=lambda i:(-relevance(facts[details[i]]["value"],raw_candidates,query),
+                                   ids.index(i) if i in ids else len(ids),i))
+        score=history_relevance({"displayed_items":raw_candidates,"query":query})
+        event_scores={}
+        for e in full["history_events"]:
+            event={k:facts[v]["value"] for k,v in e["fact_refs"].items()}
+            s=score(event)
+            event_scores[e["event_id"]]=(s.same_item,s.same_query,s.lexical,s.category)
+        recent=event_ids[:2]
+        selected=[e for e in full["history_events"] if any(event_scores[e["event_id"]]) or e["event_id"] in recent]
+        selected.sort(key=lambda e:(event_scores[e["event_id"]],e["time_index"]),reverse=True)
+        event_ids=[e["event_id"] for e in selected[:event_limit]]
     def render(chosen_events, chosen_items):
         c = deepcopy(full)
         c["facts"] = {ref: f for ref, f in facts.items()

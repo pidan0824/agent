@@ -177,7 +177,8 @@ class ContextCache:
 class CurationTools(FrozenSampleTools):
     def __init__(self, request, stage, *, mode, theory=True, history_limit=10, concise=False,
                  history_token_budget=None, tokenizer=None, context_cache=None,
-                 response_context_protocol='legacy', readable_stage='A', readable_history_policy='budgeted'):
+                 response_context_protocol='legacy', readable_stage='A', readable_history_policy='budgeted',
+                 evidence_display=False, compact_prompt=False):
         super().__init__(request, stage, theory=theory)
         require(mode in ("fixed", "autonomous"), "Unknown information mode")
         require(type(history_limit) is int and history_limit >= 0, "Nonnegative integer history limit required")
@@ -185,6 +186,11 @@ class CurationTools(FrozenSampleTools):
         require(response_context_protocol in ("legacy", "readable-v1"), "Unknown Response context protocol")
         require(readable_stage in ("A", "B", "C") and readable_history_policy in ("frozen", "budgeted"),
                 "Unknown readable options")
+        require(not (evidence_display or compact_prompt) or
+                (response_context_protocol == "readable-v1" and readable_stage == "C"
+                 and readable_history_policy == "budgeted"), "Display options require readable C budgeted")
+        self.evidence_display = bool(evidence_display and stage == "response")
+        self.compact_prompt = bool(compact_prompt and stage == "response")
         self.response_context_protocol = response_context_protocol if stage == "response" else "legacy"
         self.readable_stage, self.readable_history_policy = readable_stage, readable_history_policy
         if self.response_context_protocol == "readable-v1":
@@ -200,7 +206,7 @@ class CurationTools(FrozenSampleTools):
         self._budget_context = None
         self._context_cache = context_cache if mode == "fixed" else None
         self._context_key = (self.fingerprint, stage, mode, history_limit,
-                             history_token_budget, id(tokenizer), self.response_context_protocol, readable_stage, readable_history_policy)
+                             history_token_budget, id(tokenizer), self.response_context_protocol, readable_stage, readable_history_policy, self.evidence_display, self.compact_prompt)
         self.concise = concise
         if mode == "fixed":
             self.schemas = []
@@ -237,6 +243,8 @@ class CurationTools(FrozenSampleTools):
             from agent_simulation.evaluation.customer_readable import budget_readable
             context = attach_sources(context)
             context.update(readable_stage=self.readable_stage)
+            if self.evidence_display:context["_evidence_display"] = "candidate-evidence-v1"
+            if self.compact_prompt:context["_compact_prompt"] = True
             context = budget_readable(context, tokenizer=self.tokenizer, budget=self.history_token_budget,
                                      event_limit=self.history_limit)
         elif self.history_token_budget is not None:
@@ -258,7 +266,8 @@ class CurationTools(FrozenSampleTools):
 
 
 def fixed_response_requests(response_input, *, history_limit=10, history_token_budget=None, tokenizer=None,
-                            response_context_protocol="legacy", readable_stage="A", readable_history_policy="budgeted"):
+                            response_context_protocol="legacy", readable_stage="A", readable_history_policy="budgeted",
+                            evidence_display=False, compact_prompt=False):
     """Use the exact fixed curation prompts and schemas in controlled evaluation."""
     from agent_simulation.agents.agentic import initial_agentic_request, teacher_output
     from agent_simulation.evaluation.trajectories import trajectory_messages
@@ -270,13 +279,16 @@ def fixed_response_requests(response_input, *, history_limit=10, history_token_b
                                mode="fixed", theory=theory, history_limit=history_limit,
                                history_token_budget=history_token_budget, tokenizer=tokenizer,
                                response_context_protocol=response_context_protocol,
-                               readable_stage=readable_stage, readable_history_policy=readable_history_policy)
+                               readable_stage=readable_stage, readable_history_policy=readable_history_policy,
+                               evidence_display=evidence_display, compact_prompt=compact_prompt)
         schemas, messages = trajectory_messages(binding, role="customer", stage="response", theory=theory)
         messages, tools, _ = initial_agentic_request(messages, [], AgenticOptions(max_model_calls=1, theory=theory),
             omit_runtime_budget=binding.response_context_protocol == "readable-v1")
         result[style] = {"messages": messages, "tools": tools,
                         "final_schema": teacher_output(schemas, customer_ekb=True,
                             customer_ekb_version=ekb_version(binding.initial_context())) if theory else schemas[0]}
+    if compact_prompt:
+        for request in result.values():request["customer_compact_prompt"] = True
     from agent_simulation.evaluation.teacher_modes import constrained_schema
     for request in result.values():
         request["final_schema"] = constrained_schema(request["final_schema"], binding.initial_context())
