@@ -2447,3 +2447,72 @@ grammar checks passed. Four synthetic loader fixtures with the real Qwen
 tokenizer preserved rationale supervision/mode metadata and removed private
 appendices. Ruff and diff-whitespace checks passed. No downstream effect test
 was run.
+
+### STaR v3: prose/action, raw-price and evidence-coverage checks (2026-11-30)
+
+The opt-in prepare entry now defaults to `star-curation-v3`.
+`--rationale-protocol star-curation-v1` and `star-curation-v2` retain their
+previous inputs/checks; 717 frozen v1 and 6 frozen v2 requests rebuilt unchanged.
+Legacy and readable-v1 entry points are unchanged.
+
+V3 keeps rationale before action and the finite claims map last. The shared
+student/teacher system message adds an input-only index of candidate raw prices,
+behavior totals and Seller quote/shop/traffic coverage. It reads no target.
+Instructions distinguish observed zero from missing data, require literal
+price_raw values without conversion, and ask the final prose to agree with the
+action separately for clicks/purchases or Seller direction.
+
+The new `evaluation/star_consistency.py` checks explicit final action assertions,
+price-adjacent 100x scaling, and scoped denials of visible shop/traffic evidence.
+Live review additionally exposed Customer denials of same-category clicks and
+literal title terms; those narrow checks and counterexample tests were added.
+These v3 probes run before schema validation, so duplicate references do not
+hide independently detected prose errors. They do not rewrite the response.
+They are conservative lexical checks, not a general semantic verifier: implied
+contradictions, causal speculation and ambiguous scopes still need review.
+The prompt/schema used in the actual run did not change after freezing; the
+two live findings were checked offline against the saved outputs.
+
+Artifacts: `tmp/star-v3-diagnostic-20261130/`, including `report.json`,
+`report.md`, `review-all.jsonl`, `actual-inputs-outputs.txt` and original
+`run/records.jsonl` / `run/model-calls.jsonl`.
+Same six real fit cases, one blind and one conditioned output per case,
+Qwen3-32B BF16, temperature 0.7, 768 output tokens. All 12 data messages/seeds
+matched v2. The new reminders add 226–290 prompt tokens per case.
+
+| Observed error (same final probes applied offline) | V2 | V3 |
+| --- | ---: | ---: |
+| Explicit prose/action mismatch | 1 | 0 |
+| Raw-price scaling | 1 | 0 |
+| Denying visible shop/traffic records | 3 | 0 |
+| Denying visible category history / title term | 0 | 2 |
+
+Both runs produced 12 complete JSON outputs with zero truncations. V3 had
+10 schema-valid outputs, two duplicate-reference failures, and four mechanical
+passes. Blind actions still matched 0/6; conditioned raw actions matched 6/6.
+This is not evidence of improved action prediction. Output tokens rose
+3,734→3,975; sum of inference-call times rose 199.40→212.82 seconds.
+This change was not a speed improvement.
+
+Source review found that shoe prices stayed 7900/1990/10300, with no observed
+final-action contradiction. Seller up now cited 1-up/0-down shop evidence and
+reported unknown inventory/cost/future reactions; Seller down correctly cited
+0-up/0-down/8 and admitted its drivers were unknown. Neither establishes the
+true reason or exact magnitude of the action. Remaining failures include
+invented “店铺主推”, unsupported brand/personal-preference claims, a title
+misread (“标题未提防晒” when it does), imprecise historical/current market scope,
+and duplicate references. The false title denial and false category-history
+denial are rejected by the final offline checker. A mechanically accepted
+graphics-card rationale still lacks credible preference evidence.
+
+Validation: 397 evaluation tests passed, 0 failures/errors (13 new v3 tests),
+six real XGrammar schemas compiled and 36 grammar checks passed. Four synthetic
+exports loaded with the real Qwen tokenizer preserved rationale supervision
+and mode/protocol metadata while removing the conditioned appendix. Earlier
+fixture-field test errors were corrected and the full suite rerun; logs are
+retained. Ruff and diff-whitespace checks passed.
+
+Only the owned GPU 1 service was started/stopped; GPU 1 returned to 97,252 MiB
+free and the unrelated GPU 0 PID 646231 remained running. No large generation,
+training job or production training-data export ran. All item-by-item prose
+judgments are assistant source reviews, not independent human approval.

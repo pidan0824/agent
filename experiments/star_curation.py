@@ -11,6 +11,7 @@ from agent_simulation.data.common import require, rows, sha256
 from agent_simulation.evaluation.star_curation import (
     VERSION,
     LEGACY_VERSION,
+    FINITE_VERSION,
     encoded,
     customer_view,
     student_request,
@@ -92,7 +93,7 @@ def rebuild(case):
         case["view"] == view and case["student_request"] == request,
         "Frozen context/request changed",
     )
-    if protocol == VERSION:
+    if protocol in (FINITE_VERSION, VERSION):
         for properties in (
             lambda r: r["final_schema"]["properties"],
             lambda r: r["final_schema"]["properties"]["rationale"]["properties"],
@@ -110,7 +111,8 @@ def load_release(directory):
     directory = Path(directory)
     manifest = json.loads((directory / "manifest.json").read_text())
     require(
-        manifest["protocol"] in (LEGACY_VERSION, VERSION), "Wrong curation protocol"
+        manifest["protocol"] in (LEGACY_VERSION, FINITE_VERSION, VERSION),
+        "Wrong curation protocol",
     )
     require(
         sha256(directory / "cases.jsonl") == manifest["cases_sha256"],
@@ -467,7 +469,8 @@ def run(args):
     ) as client:
         client.check_models()
         if any(
-            c["student_request"].get("rationale_protocol") == VERSION for c in cases
+            c["student_request"].get("rationale_protocol") in (FINITE_VERSION, VERSION)
+            for c in cases
         ):
             contract = decoder_contract(client)
             if (out / "decoder-contract.json").exists():
@@ -573,7 +576,9 @@ def main():
     )
     p.add_argument("--tokenizer", default="models/Qwen3-32B")
     p.add_argument(
-        "--rationale-protocol", choices=(LEGACY_VERSION, VERSION), default=VERSION
+        "--rationale-protocol",
+        choices=(LEGACY_VERSION, FINITE_VERSION, VERSION),
+        default=VERSION,
     )
     p.add_argument("--k", type=int, default=8)
     p.add_argument("--fallback-k", type=int, default=1)

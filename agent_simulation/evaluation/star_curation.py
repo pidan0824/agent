@@ -24,7 +24,8 @@ from agent_simulation.evaluation.evidence_assessment import (
 from agent_simulation.evaluation.trajectories import digest
 
 LEGACY_VERSION = "star-curation-v1"
-VERSION = "star-curation-v2"
+FINITE_VERSION = "star-curation-v2"
+VERSION = "star-curation-v3"
 CONTEXT = "customer-exposure-v1"
 
 
@@ -100,9 +101,7 @@ def customer_view(inp, exposures, *, session_id):
         relevant_query = normalized(event.get("query", "")) == normalized(query) or any(
             t in normalized(event.get("query", "")) for t in terms
         )
-        old = [
-            p for k in ("clicked_items", "purchased_items") for p in event.get(k, [])
-        ]
+        old = [p for k in ("clicked_items", "purchased_items") for p in event.get(k, [])]
         if relevant_query or any(related(p) for p in old):
             events.append(
                 {
@@ -127,8 +126,7 @@ def customer_view(inp, exposures, *, session_id):
     summary = inp.get("behavioral_summary") or {}
     if summary:
         require(
-            summary["observed_time_index"] < cutoff
-            and summary.get("user_id", actor) == actor,
+            summary["observed_time_index"] < cutoff and summary.get("user_id", actor) == actor,
             "Future/foreign snapshot",
         )
     clicks = Counter(summary.get("recent_clicked_item_ids", []))
@@ -173,9 +171,7 @@ def customer_view(inp, exposures, *, session_id):
         "behavior_features": {
             "history_events": len(history),
             "requests_with_clicks": sum(bool(e.get("clicked_items")) for e in history),
-            "requests_with_purchases": sum(
-                bool(e.get("purchased_items")) for e in history
-            ),
+            "requests_with_purchases": sum(bool(e.get("purchased_items")) for e in history),
         },
         "history_events": events,
         "prior_interacted_products": {"products": snapshot},
@@ -196,9 +192,7 @@ def comparison_table(view):
     idx = history_index(view)
     terms = query_terms(view["query"])
     present = {
-        p["item_id"]: {
-            t for t in terms if t in normalized(p["attributes"].get("item_title", ""))
-        }
+        p["item_id"]: {t for t in terms if t in normalized(p["attributes"].get("item_title", ""))}
         for p in cs
     }
     prices = [p["price_raw"] for p in cs if p["price_raw"] is not None]
@@ -206,9 +200,7 @@ def comparison_table(view):
     for p in cs:
         item = p["item_id"]
         attrs = p["attributes"]
-        unique = present[item] - set().union(
-            *(v for i, v in present.items() if i != item)
-        )
+        unique = present[item] - set().union(*(v for i, v in present.items() if i != item))
         unique = sorted(t for t in unique if not any(t != s and t in s for s in unique))
         matches = {}
         for action in ("click", "purchase"):
@@ -221,8 +213,7 @@ def comparison_table(view):
                         if h[action]
                         and known(value)
                         and any(
-                            normalized(a.get(key, "")) == normalized(value)
-                            for a in h["attributes"]
+                            normalized(a.get(key, "")) == normalized(value) for a in h["attributes"]
                         )
                     }
                 )
@@ -271,7 +262,7 @@ def instructions(role):
 
 
 def student_request(view, role, base=None, *, protocol=VERSION):
-    require(protocol in (LEGACY_VERSION, VERSION), "Unknown STaR protocol")
+    require(protocol in (LEGACY_VERSION, FINITE_VERSION, VERSION), "Unknown STaR protocol")
     if role == "customer":
         from agent_simulation.agents.prompts.customer_ekb import COMPACT_EKB_SCHEMA
 
@@ -298,19 +289,15 @@ def student_request(view, role, base=None, *, protocol=VERSION):
         "claims": claims,
         **{k: v for k, v in rationale["properties"].items() if k != "claims"},
     }
-    rationale["required"] = ["claims"] + [
-        k for k in rationale["required"] if k != "claims"
-    ]
-    if protocol == VERSION:
+    rationale["required"] = ["claims"] + [k for k in rationale["required"] if k != "claims"]
+    if protocol in (FINITE_VERSION, VERSION):
         from agent_simulation.evaluation.star_claims import claim_map_schema
 
         rationale["properties"] = {
             **{k: v for k, v in rationale["properties"].items() if k != "claims"},
             "claims": claim_map_schema(view, role),
         }
-        rationale["required"] = [k for k in rationale["required"] if k != "claims"] + [
-            "claims"
-        ]
+        rationale["required"] = [k for k in rationale["required"] if k != "claims"] + ["claims"]
         if role == "customer":
             for part in rationale["properties"]["evidence_refs"]["properties"].values():
                 part["maxItems"] = len(refs)
@@ -324,6 +311,10 @@ def student_request(view, role, base=None, *, protocol=VERSION):
         instructions as claim_instructions,
     )
 
+    from agent_simulation.evaluation.star_consistency import (
+        instructions as consistency_instructions,
+    )
+
     return {
         "messages": [
             {
@@ -331,7 +322,11 @@ def student_request(view, role, base=None, *, protocol=VERSION):
                 "content": (
                     instructions(role)
                     if protocol == LEGACY_VERSION
-                    else claim_instructions(role)
+                    else (
+                        claim_instructions(role)
+                        if protocol == FINITE_VERSION
+                        else consistency_instructions(view, role)
+                    )
                 ),
             },
             {"role": "user", "content": encoded(view)},
@@ -345,7 +340,10 @@ def student_request(view, role, base=None, *, protocol=VERSION):
 def request_for(case, mode):
     require(mode in ("blind", "answer_conditioned"), "Unknown generation mode")
     request = deepcopy(case["student_request"])
-    if mode == "answer_conditioned" and request.get("rationale_protocol") == VERSION:
+    if mode == "answer_conditioned" and request.get("rationale_protocol") in (
+        FINITE_VERSION,
+        VERSION,
+    ):
         from agent_simulation.evaluation.star_claims import conditioned_appendix
 
         request["messages"].append(
@@ -382,8 +380,7 @@ def check_output(case, record):
         reasons.append("incomplete_generation")
     try:
         require(
-            record["messages"][:-1]
-            == request_for(case, record["generation_mode"])["messages"],
+            record["messages"][:-1] == request_for(case, record["generation_mode"])["messages"],
             "Prompt mismatch",
         )
         last = record["messages"][-1]
@@ -392,6 +389,12 @@ def check_output(case, record):
             "Invalid final message",
         )
         value = strict_json(last["content"])
+        if case["student_request"].get("rationale_protocol") == VERSION:
+            from agent_simulation.evaluation.star_consistency import text_flags
+
+            reasons.extend(
+                text_flags(value["rationale"], case["view"], case["role"], value["action"])
+            )
         validate_arguments(value, case["student_request"]["final_schema"])
         valid = True
         action = value["action"]
@@ -401,7 +404,10 @@ def check_output(case, record):
         exact = action == case["target"]
         if not exact:
             reasons.append("observed_action_mismatch")
-        if case["student_request"].get("rationale_protocol") == VERSION:
+        if case["student_request"].get("rationale_protocol") in (
+            FINITE_VERSION,
+            VERSION,
+        ):
             from agent_simulation.evaluation.star_claims import (
                 expanded_claims,
                 leakage_hits,
@@ -411,9 +417,7 @@ def check_output(case, record):
             r = {**r, "claims": expanded_claims(r["claims"], view, role)}
         claims = r["claims"]
         normalized_claims = [
-            encoded(
-                {k: normalized(v) if k == "term" else v for k, v in sorted(c.items())}
-            )
+            encoded({k: normalized(v) if k == "term" else v for k, v in sorted(c.items())})
             for c in claims
         ]
         if len(set(normalized_claims)) != len(claims):
@@ -475,9 +479,7 @@ def check_output(case, record):
         "valid_format": valid,
         "exact_action": exact,
         "reasons": sorted(set(reasons)),
-        "semantic_status": record.get("semantic_review", {}).get(
-            "verdict", "not_reviewed"
-        ),
+        "semantic_status": record.get("semantic_review", {}).get("verdict", "not_reviewed"),
     }
 
 
@@ -499,9 +501,7 @@ def plan(cases, records=(), *, k=8, fallback_k=1, seed=20261129):
         require(key not in seen, "Duplicate attempt")
         require(
             type(r["sample_index"]) is int
-            and 0
-            <= r["sample_index"]
-            < (k if r["generation_mode"] == "blind" else fallback_k),
+            and 0 <= r["sample_index"] < (k if r["generation_mode"] == "blind" else fallback_k),
             "Invalid sample index",
         )
         seen[key] = r
@@ -534,9 +534,7 @@ def plan(cases, records=(), *, k=8, fallback_k=1, seed=20261129):
             if (c["case_id"], mode, i) in seen:
                 continue
             stable = int(
-                hashlib.sha256(
-                    f"{seed}:{c['case_id']}:{mode}:{i}".encode()
-                ).hexdigest()[:8],
+                hashlib.sha256(f"{seed}:{c['case_id']}:{mode}:{i}".encode()).hexdigest()[:8],
                 16,
             )
             jobs.append(
@@ -586,12 +584,8 @@ def export_rows(cases, records, *, k=8, fallback_k=1):
             "source_split": "train",
             "partition": "fit",
             "tools": [],
-            "curation_protocol": c["student_request"].get(
-                "rationale_protocol", LEGACY_VERSION
-            ),
-            "rationale_protocol": c["student_request"].get(
-                "rationale_protocol", LEGACY_VERSION
-            ),
+            "curation_protocol": c["student_request"].get("rationale_protocol", LEGACY_VERSION),
+            "rationale_protocol": c["student_request"].get("rationale_protocol", LEGACY_VERSION),
             "initial_state_id": digest(c["student_request"]["messages"]),
         }
         rs = [r for r in records if r["case_id"] == c["case_id"]]
@@ -623,18 +617,12 @@ def export_rows(cases, records, *, k=8, fallback_k=1):
                         + [deepcopy(r["messages"][-1])],
                         "teacher_prompt_sha256": digest(r["messages"][:-1]),
                         "check": check,
-                        "trajectory_id": digest(
-                            [c["case_id"], r["generation_mode"], content]
-                        ),
+                        "trajectory_id": digest([c["case_id"], r["generation_mode"], content]),
                         "response_style": "cot",
                         "sft_objective": "cot",
                         "min_rationale_scenes": 1,
-                        "comparison_id": digest(
-                            [release_id, c["role"], r["generation_mode"]]
-                        ),
-                        "action_mode": (
-                            "single_item" if c["role"] == "customer" else "prices"
-                        ),
+                        "comparison_id": digest([release_id, c["role"], r["generation_mode"]]),
+                        "action_mode": ("single_item" if c["role"] == "customer" else "prices"),
                     }
                 )
             elif (
@@ -650,10 +638,7 @@ def export_rows(cases, records, *, k=8, fallback_k=1):
         if blind:
             chosen = blind[0]
             for rejected_row, check in rejected:
-                if (
-                    chosen["messages"][-1]["content"]
-                    == rejected_row["messages"][-1]["content"]
-                ):
+                if chosen["messages"][-1]["content"] == rejected_row["messages"][-1]["content"]:
                     continue
                 result["dpo_blind"].append(
                     {
@@ -683,17 +668,12 @@ def export_rows(cases, records, *, k=8, fallback_k=1):
                 {
                     **base,
                     "generation_mode": "observed_action",
-                    "messages": prompt
-                    + [{"role": "assistant", "content": encoded(c["target"])}],
-                    "trajectory_id": digest(
-                        [c["case_id"], "observed_action", c["target"]]
-                    ),
+                    "messages": prompt + [{"role": "assistant", "content": encoded(c["target"])}],
+                    "trajectory_id": digest([c["case_id"], "observed_action", c["target"]]),
                     "response_style": "direct",
                     "sft_objective": "action_only",
                     "comparison_id": digest([release_id, c["role"], "observed_action"]),
-                    "reason": (
-                        "seller_keep" if not eligible(c) else "no_accepted_rationale"
-                    ),
+                    "reason": ("seller_keep" if not eligible(c) else "no_accepted_rationale"),
                 }
             )
     return result

@@ -11,7 +11,7 @@ import httpx
 
 from agent_simulation.tests.evaluation.test_star_curation import fixture, seller, record
 from agent_simulation.evaluation.star_curation import (
-    VERSION,
+    FINITE_VERSION as VERSION,
     LEGACY_VERSION,
     student_request,
     request_for,
@@ -29,7 +29,7 @@ from experiments.star_curation import rebuild, run
 
 def new_case(role="customer"):
     c = fixture() if role == "customer" else seller()
-    c["student_request"] = student_request(c["view"], role, c["student_request"])
+    c["student_request"] = student_request(c["view"], role, c["student_request"], protocol=VERSION)
     return c
 
 
