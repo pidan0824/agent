@@ -7,6 +7,7 @@ import tempfile
 import unittest
 
 from agent_simulation.evaluation.star_curation import (
+    LEGACY_VERSION,
     customer_view,
     student_request,
     request_for,
@@ -87,7 +88,7 @@ def fixture():
         "source_input": inp,
         "exposures": exposures,
         "view": view,
-        "student_request": student_request(view, "customer"),
+        "student_request": student_request(view, "customer", protocol=LEGACY_VERSION),
         "target": {"clicked_item_ids": [1], "purchased_item_ids": []},
     }
 
@@ -191,7 +192,9 @@ def seller():
         "previous_prices": {"8": 100},
         "target": {"prices": [{"item_id": 8, "price_raw": 120}]},
         "view": view,
-        "student_request": student_request(view, "seller", base),
+        "student_request": student_request(
+            view, "seller", base, protocol=LEGACY_VERSION
+        ),
     }
 
 

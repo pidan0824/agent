@@ -10,6 +10,7 @@ from pathlib import Path
 from agent_simulation.data.common import require, rows, sha256
 from agent_simulation.evaluation.star_curation import (
     VERSION,
+    LEGACY_VERSION,
     encoded,
     customer_view,
     student_request,
@@ -71,23 +72,35 @@ def distribution(values):
 
 def rebuild(case):
     """Recheck the frozen sidecar before planning or exporting."""
+    protocol = case["student_request"].get("rationale_protocol", LEGACY_VERSION)
     if case["role"] == "customer":
         view = customer_view(
             case["source_input"],
             case["exposures"],
             session_id=case["source_request_id"],
         )
-        request = student_request(view, "customer")
+        request = student_request(view, "customer", protocol=protocol)
     else:
         from agent_simulation.evaluation.seller_readable import readable_view
         from experiments.cot_sft_pilot import decision_request
 
         view = readable_view(case["context"])
-        request = student_request(view, "seller", decision_request(case, "concise"))
+        request = student_request(
+            view, "seller", decision_request(case, "concise"), protocol=protocol
+        )
     require(
         case["view"] == view and case["student_request"] == request,
         "Frozen context/request changed",
     )
+    if protocol == VERSION:
+        for properties in (
+            lambda r: r["final_schema"]["properties"],
+            lambda r: r["final_schema"]["properties"]["rationale"]["properties"],
+        ):
+            require(
+                list(properties(case["student_request"])) == list(properties(request)),
+                "V2 decoder property order changed",
+            )
     from agent_simulation.agents.schemas import validate_arguments
 
     validate_arguments(case["target"], request["final_schema"]["properties"]["action"])
@@ -96,7 +109,9 @@ def rebuild(case):
 def load_release(directory):
     directory = Path(directory)
     manifest = json.loads((directory / "manifest.json").read_text())
-    require(manifest["protocol"] == VERSION, "Wrong curation protocol")
+    require(
+        manifest["protocol"] in (LEGACY_VERSION, VERSION), "Wrong curation protocol"
+    )
     require(
         sha256(directory / "cases.jsonl") == manifest["cases_sha256"],
         "Frozen cases hash changed",
@@ -118,6 +133,7 @@ def prepare(args):
         0 < args.max_new_tokens < args.context_limit, "Invalid context/output budget"
     )
     require(args.k > 0 and args.fallback_k > 0, "Positive sample counts required")
+    protocol = getattr(args, "rationale_protocol", VERSION)
     out = new_directory(args.output)
     tokenizer = load_tokenizer(args.tokenizer, local_files_only=True)
     cases, details, price_counts = [], [], Counter()
@@ -168,7 +184,7 @@ def prepare(args):
             require(ids == candidate["candidate_item_ids"], "Candidate order changed")
             seen = [exposure[(raw["session_id"], item)] for item in ids]
             view = customer_view(inp, seen, session_id=raw["session_id"])
-            request = student_request(view, "customer")
+            request = student_request(view, "customer", protocol=protocol)
             target = deepcopy(raw["response_target"])
             case = dict(
                 case_id="response:" + candidate["scene_id"],
@@ -274,7 +290,9 @@ def prepare(args):
         case = {
             **raw,
             "view": view,
-            "student_request": student_request(view, "seller", old_request),
+            "student_request": student_request(
+                view, "seller", old_request, protocol=protocol
+            ),
         }
         rebuild(case)
         count = len(prompt_tokens(case["student_request"]["messages"], [], tokenizer))
@@ -315,7 +333,7 @@ def prepare(args):
         )
     ]
     manifest = dict(
-        protocol=VERSION,
+        protocol=protocol,
         sources=sources,
         cases_sha256=sha256(out / "cases.jsonl"),
         k=args.k,
@@ -336,7 +354,7 @@ def prepare(args):
     )
     write_json(out / "manifest.json", manifest)
     report = dict(
-        protocol=VERSION,
+        protocol=protocol,
         price_counts=dict(price_counts),
         context_capacity_blocked=len(capacity),
         inputs_exceeding_16k_with_output=sum(
@@ -383,6 +401,19 @@ def prepare(args):
     for i, c in enumerate(selected[:8]):
         write_json(examples / f"{i}-student.json", c["student_request"])
     print(json.dumps(report, ensure_ascii=False))
+
+
+def decoder_contract(client):
+    """Check the actual server setting: this vLLM ignores the per-request flag."""
+    response = client.http.get("../server_info", params={"config_format": "json"})
+    response.raise_for_status()
+    config = response.json()["vllm_config"]["structured_outputs_config"]
+    require(
+        config.get("backend") == "xgrammar"
+        and config.get("disable_any_whitespace") is True,
+        "STaR v2 requires vLLM xgrammar with disable_any_whitespace=true",
+    )
+    return {"backend": config["backend"], "disable_any_whitespace": True}
 
 
 def run(args):
@@ -435,6 +466,17 @@ def run(args):
         )
     ) as client:
         client.check_models()
+        if any(
+            c["student_request"].get("rationale_protocol") == VERSION for c in cases
+        ):
+            contract = decoder_contract(client)
+            if (out / "decoder-contract.json").exists():
+                require(
+                    json.loads((out / "decoder-contract.json").read_text()) == contract,
+                    "Decoder changed on resume",
+                )
+            else:
+                write_json(out / "decoder-contract.json", contract)
         while True:
             jobs = plan(
                 cases,
@@ -486,7 +528,7 @@ def export(args):
                 )
     strata = {c["case_id"]: c["role"] + ":" + c["stratum"] for c in fit}
     report = dict(
-        protocol=VERSION,
+        protocol=manifest["protocol"],
         cases_sha256=manifest["cases_sha256"],
         records_sha256=sha256(args.records),
         counts={k: len(v) for k, v in result.items()},
@@ -530,6 +572,9 @@ def main():
         "--catalog", type=Path, default=Path("data/kuaisearch/lite/source/catalog")
     )
     p.add_argument("--tokenizer", default="models/Qwen3-32B")
+    p.add_argument(
+        "--rationale-protocol", choices=(LEGACY_VERSION, VERSION), default=VERSION
+    )
     p.add_argument("--k", type=int, default=8)
     p.add_argument("--fallback-k", type=int, default=1)
     p.add_argument("--seed", type=int, default=20261129)

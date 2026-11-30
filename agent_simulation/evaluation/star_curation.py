@@ -23,7 +23,8 @@ from agent_simulation.evaluation.evidence_assessment import (
 )
 from agent_simulation.evaluation.trajectories import digest
 
-VERSION = "star-curation-v1"
+LEGACY_VERSION = "star-curation-v1"
+VERSION = "star-curation-v2"
 CONTEXT = "customer-exposure-v1"
 
 
@@ -269,7 +270,8 @@ def instructions(role):
     )
 
 
-def student_request(view, role, base=None):
+def student_request(view, role, base=None, *, protocol=VERSION):
+    require(protocol in (LEGACY_VERSION, VERSION), "Unknown STaR protocol")
     if role == "customer":
         from agent_simulation.agents.prompts.customer_ekb import COMPACT_EKB_SCHEMA
 
@@ -299,27 +301,60 @@ def student_request(view, role, base=None):
     rationale["required"] = ["claims"] + [
         k for k in rationale["required"] if k != "claims"
     ]
+    if protocol == VERSION:
+        from agent_simulation.evaluation.star_claims import claim_map_schema
+
+        rationale["properties"] = {
+            **{k: v for k, v in rationale["properties"].items() if k != "claims"},
+            "claims": claim_map_schema(view, role),
+        }
+        rationale["required"] = [k for k in rationale["required"] if k != "claims"] + [
+            "claims"
+        ]
+        if role == "customer":
+            for part in rationale["properties"]["evidence_refs"]["properties"].values():
+                part["maxItems"] = len(refs)
     schema = {
         "type": "object",
         "properties": {"rationale": rationale, "action": action},
         "required": ["rationale", "action"],
         "additionalProperties": False,
     }
+    from agent_simulation.evaluation.star_claims import (
+        instructions as claim_instructions,
+    )
+
     return {
         "messages": [
-            {"role": "system", "content": instructions(role)},
+            {
+                "role": "system",
+                "content": (
+                    instructions(role)
+                    if protocol == LEGACY_VERSION
+                    else claim_instructions(role)
+                ),
+            },
             {"role": "user", "content": encoded(view)},
         ],
         "tools": [],
         "final_schema": schema,
-        "rationale_protocol": VERSION,
+        "rationale_protocol": protocol,
     }
 
 
 def request_for(case, mode):
     require(mode in ("blind", "answer_conditioned"), "Unknown generation mode")
     request = deepcopy(case["student_request"])
-    if mode == "answer_conditioned":
+    if mode == "answer_conditioned" and request.get("rationale_protocol") == VERSION:
+        from agent_simulation.evaluation.star_claims import conditioned_appendix
+
+        request["messages"].append(
+            {
+                "role": "user",
+                "content": conditioned_appendix(encoded(case["target"]), case["role"]),
+            }
+        )
+    elif mode == "answer_conditioned":
         request["messages"].append(
             {
                 "role": "user",
@@ -366,6 +401,14 @@ def check_output(case, record):
         exact = action == case["target"]
         if not exact:
             reasons.append("observed_action_mismatch")
+        if case["student_request"].get("rationale_protocol") == VERSION:
+            from agent_simulation.evaluation.star_claims import (
+                expanded_claims,
+                leakage_hits,
+            )
+
+            reasons.extend(leakage_hits(r))
+            r = {**r, "claims": expanded_claims(r["claims"], view, role)}
         claims = r["claims"]
         normalized_claims = [
             encoded(
@@ -543,8 +586,12 @@ def export_rows(cases, records, *, k=8, fallback_k=1):
             "source_split": "train",
             "partition": "fit",
             "tools": [],
-            "curation_protocol": VERSION,
-            "rationale_protocol": VERSION,
+            "curation_protocol": c["student_request"].get(
+                "rationale_protocol", LEGACY_VERSION
+            ),
+            "rationale_protocol": c["student_request"].get(
+                "rationale_protocol", LEGACY_VERSION
+            ),
             "initial_state_id": digest(c["student_request"]["messages"]),
         }
         rs = [r for r in records if r["case_id"] == c["case_id"]]

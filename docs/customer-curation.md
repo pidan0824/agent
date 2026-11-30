@@ -2369,3 +2369,81 @@ decoding, factual explanation quality, blind hit rates and downstream gains
 remain unverified. This release is not evidence that generic reasoning is solved.
 
 Reference: [STaR, NeurIPS 2022](https://papers.neurips.cc/paper_files/paper/2022/hash/639a9a172c044fbb64175b5fad42e9a5-Abstract-Conference.html).
+
+### STaR v2: bounded claims and live output review (2026-11-30)
+
+The opt-in STaR prepare entry now defaults to `star-curation-v2`; pass
+`--rationale-protocol star-curation-v1` to rebuild the previous protocol.
+Frozen v1 releases and their checker/export behavior remain readable.
+Legacy/readable-v1 entry points are unchanged.
+
+V2 puts prose first and claims last. Claims are an object selecting true,
+visible fact keys, e.g. `{"history_click:227325": true}`, rather than an
+unbounded list of typed objects. Every available key may be selected once:
+there is no arbitrary N-claim cap. Keys come only from the student-visible
+view, never targets. Unknown keys/false markers/duplicate JSON keys fail.
+The checker expands keys into the existing typed fact checks internally;
+exports retain the original response. Declared true facts do not prove that
+the prose is faithful or that all prose assertions are covered.
+
+The prompt restores the Customer/Seller simulation task. The conditioned
+appendix refers to the original actor and explicitly separates the output
+instruction from input evidence; it no longer uses “教师私有动作条件”.
+Private-instruction/identity leakage checks include the old three observed
+leaks and the newly observed “当前请求的报价” wording. Conditioned student
+exports still omit the appendix and retain generation/protocol metadata.
+
+The installed vLLM XGrammar backend reads the whitespace setting from the
+server config, not the per-request override. V2 run verifies
+`structured_outputs_config.backend=xgrammar` and
+`disable_any_whitespace=true` before generation. The local service must
+start with `--structured-outputs-config '{"backend":"xgrammar","disable_any_whitespace":true}'`.
+This installation exposes `/server_info?config_format=json` only with
+`VLLM_SERVER_DEV_MODE=1`; the diagnostic bound it to 127.0.0.1.
+Only the two decoder settings are saved, not the full environment response.
+A missing config endpoint stops before generation.
+
+Live artifacts: `tmp/star-v2-diagnostic-20261129/`, completed Nov 30.
+Same six frozen fit cases, blind and conditioned once each: 12 calls,
+Qwen3-32B BF16, temperature 0.7, identical per-case/mode seeds, 768 output
+tokens. Data messages were unchanged for all 12 comparisons against the prior
+prose-first diagnostic. No production training data or training job was created.
+
+| Observed metric | Prior prose-first diagnostic | V2 |
+| --- | ---: | ---: |
+| Complete JSON | 5/12 | 12/12 |
+| Token-limit truncation | 7/12 | 0/12 |
+| Output tokens total | 7,919 | 3,734 |
+| Sum of inference-call seconds (excludes service startup) | 415.64 | 199.40 |
+
+V2 selected 1–6 claims per output, with no repeated claim keys or observed
+teacher-identity confusion. One new private-instruction leak remained in
+Seller down: “当前请求的报价为3696”. The first checker rejected it for currency
+wording but missed that source leak. After reading the real output, a targeted
+regex/test was added and the saved output was rechecked offline; both reasons
+now appear. No regeneration was used to hide this failure. All three old
+private-instruction mentions also hit the new check.
+
+All six blind actions were wrong; all six conditioned raw actions matched.
+Nine outputs passed schema validation; three failed duplicate evidence refs.
+Only two passed the complete mechanical checker. Source review rejected the
+mechanically accepted Seller-up explanation: it claimed missing shop activity
+despite the visible 1-up/0-down/4-shop signal. The other accepted output
+(Customer no-action) acknowledged insufficient evidence; that does not establish
+the true cause of the action. Other failures include prose/action disagreement,
+7900 becoming 79.00, currency units, unsupported preferences, and own-product
+versus market scope confusion. These are not solved by finite claims.
+
+See `report.md`, `review-all.jsonl`, `actual-inputs-outputs.txt`,
+`run2/records.jsonl` and `run2/model-calls.jsonl` for all original inputs,
+outputs and the assistant's item-by-item source review. This is not independent
+human approval or an estimate of production accuracy. The initial service
+attempt stopped at its config preflight with zero calls; the second completed
+12 and stopped only its own processes. GPU 1 returned to 97,252 MiB free.
+
+Validation: 384 evaluation tests passed, 0 failed/errors (17 new v2 tests);
+six full real schemas compiled in installed XGrammar and 36 positive/negative
+grammar checks passed. Four synthetic loader fixtures with the real Qwen
+tokenizer preserved rationale supervision/mode metadata and removed private
+appendices. Ruff and diff-whitespace checks passed. No downstream effect test
+was run.
