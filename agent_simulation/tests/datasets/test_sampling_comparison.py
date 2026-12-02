@@ -114,6 +114,7 @@ class PairedSelectionTests(unittest.TestCase):
                     (out/'parents.json').write_text(json.dumps(parents))
                     (out/'records.jsonl').write_text(''.join(json.dumps(r)+'\n' for r in records))
                     manifest=dict(status='complete',role=role,variant=variant,metrics=metrics,
+                        candidate_protocol='weighted-recall-shortlist-v4' if role=='customer' else 'pricing',
                         training_control=None if variant=='zero_shot' else dict(steps=4),
                         cases_sha256='same-dev',population_sampling_sha256='same-population',
                         style='direct',seed=42,temperature=0,max_new_tokens=512,
@@ -131,6 +132,11 @@ class PairedSelectionTests(unittest.TestCase):
             (candidate/'manifest.json').write_text(json.dumps(m))
             args.output=directory/'different-steps'
             with self.assertRaisesRegex(ValueError,'Training hyperparameters or base differ'):
+                compare_runs(args)
+            m['training_control']['steps']=4
+            m['candidate_protocol']='full_recorded_exposures'
+            (candidate/'manifest.json').write_text(json.dumps(m))
+            with self.assertRaisesRegex(ValueError,'cannot select shortlist'):
                 compare_runs(args)
 
 if __name__=='__main__':unittest.main()

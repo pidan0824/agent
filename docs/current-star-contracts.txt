@@ -3,7 +3,7 @@
 默认正式采样已切换到完整官方Train的固定时间分区，详见 docs/cot-selection.txt。
 configs/cot_selection.json 为v2：取消人工场景比例、信息质量配额及重复的冻结后选样。
 原始父请求抽样 -> 生产上下文冻结 -> 官方STaR盲生成/条件回退 -> 当前格式SFT导出。
-开发集父请求固定自然抽样，Customer使用完整曝光；旧分层评估只保留诊断用途。
+开发集父请求固定自然抽样，Customer与fit统一使用同query内冻结短列表；全曝光和旧分层评估只保留诊断用途。
 
 命令顺序：
   ./agent_simulation/python.sh -m experiments.cot_selection --output result/NEW_PARENTS

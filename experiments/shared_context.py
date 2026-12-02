@@ -86,6 +86,22 @@ def seller_parent_case(catalog, row, source_hash):
     return bind_case(case,freeze_request(sample['input'],stage='seller'))
 
 
+def write_context_release(out,cases,metadata,tokenizer,policy):
+    """Publish the same frozen request format for training and heldout cohorts."""
+    sizes=[dict(case_id=c['case_id'],
+                input_tokens=len(prompt_tokens(c['student_request']['messages'],[],tokenizer)),
+                conditioned_input_tokens=len(prompt_tokens(request_for(c,'answer_conditioned')['messages'],[],tokenizer))) for c in cases]
+    limit=min(metadata['context_limit']-metadata['max_new_tokens'],input_token_budget(metadata['max_new_tokens']))
+    blocked=[r['case_id'] for r in sizes if r['conditioned_input_tokens']>limit]
+    write_rows(out/'cases.jsonl',cases)
+    write_rows(out/'input-comparison.jsonl',sizes)
+    write_rows(out/'information-diagnostics.jsonl',[describe(c,policy) for c in cases])
+    write_json(out/'manifest.json',dict(metadata,cases_sha256=sha256(out/'cases.jsonl'),
+               capacity_blocked=blocked,actual_cases=len(cases)))
+    return dict(cases=len(cases),parents=metadata['parent_budget'],capacity_blocked=blocked,
+                manifest_sha256=sha256(out/'manifest.json'))
+
+
 def prepare_shared(args):
     require(not args.output.exists(),f'Release already exists: {args.output}')
     groups,sampling=load_sampling(args.sampling_release)
@@ -131,23 +147,25 @@ def prepare_shared(args):
             requests[pid]=record['request']
             if len(requests)%25==0:
                 print(json.dumps(dict(loaded_requests=len(requests),requests=len(request_ids))),flush=True)
-        fit_response={pid:requests[pid] for (stage,pid),row in parents.items()
-                      if stage=='response' and row['partition']=='fit'}
         shortlists={}
-        shortlist_path=work/'shortlists.json'
-        if fit_response:
+        for partition in ('fit','dev','audit'):
+            selected={pid:requests[pid] for (stage,pid),row in parents.items()
+                      if stage=='response' and row['partition']==partition}
+            if not selected:continue
+            shortlist_path=work/f'shortlists-{partition}.json'
             if shortlist_path.exists():
                 bundles=json.loads(shortlist_path.read_text())
             else:
                 from agent_simulation.agents.retrieval.bge_encoder import bge_encoder
                 encoder,_=bge_encoder(Path('models/bge-small-zh-v1.5'),device='cpu')
-                # Build the union once: shared parents have identical candidate lists in every variant.
-                bundles,skipped=prepare_scenes(catalog,list(fit_response.values()),encoder,seed=policy['seed'],
+                # One shared builder per partition: fit variants share lists, and
+                # changing the fit budget cannot change heldout candidate membership.
+                bundles,skipped=prepare_scenes(catalog,list(selected.values()),encoder,seed=policy['seed'],
                     min_history=0,candidate_protocol=MIXED_SHORTLIST,recall_policy=recall)
                 require(not skipped and all(len(b['response_scenes'])==1 for b in bundles),'Shortlist construction lost parents')
                 write_json_atomic(shortlist_path,bundles)
-            require({str(b['request']['session_id']) for b in bundles}==set(fit_response),'Shortlist membership changed')
-            shortlists={str(b['request']['session_id']):b['response_scenes'][0] for b in bundles}
+            require({str(b['request']['session_id']) for b in bundles}==set(selected),'Shortlist membership changed')
+            shortlists.update({str(b['request']['session_id']):b['response_scenes'][0] for b in bundles})
         for key,row in sorted(parents.items()):
             if key in cached:continue
             stage,pid=key
@@ -155,7 +173,7 @@ def prepare_shared(args):
                 cases=[seller_parent_case(catalog,row,sources[str(args.catalog/'manifest.json')])]
             else:
                 raw=requests[pid];candidate=None
-                if stage=='response' and row['partition']=='fit':
+                if stage=='response':
                     child=shortlists[pid];raw=child['request'];candidate=child['candidate']
                 cases=customer_parent_cases(catalog,raw,stage=stage,partition=row['partition'],tokenizer=tokenizer,
                     max_new_tokens=args.max_new_tokens,source_hash=sources[str(args.catalog/'manifest.json')],
@@ -173,27 +191,18 @@ def prepare_shared(args):
                     case['sampling_component']=row['sampling_component']
                     cases.append(case)
             out=suite/name;out.mkdir()
-            sizes=[dict(case_id=c['case_id'],
-                        input_tokens=len(prompt_tokens(c['student_request']['messages'],[],tokenizer)),
-                        conditioned_input_tokens=len(prompt_tokens(request_for(c,'answer_conditioned')['messages'],[],tokenizer))) for c in cases]
-            limit=min(args.context_limit-args.max_new_tokens,input_token_budget(args.max_new_tokens))
-            blocked=[r['case_id'] for r in sizes if r['conditioned_input_tokens']>limit]
-            # Information diagnostics have no authority to remove or replace parents.
-            diagnostics=[describe(c,policy) for c in cases]
-            write_rows(out/'cases.jsonl',cases);write_rows(out/'input-comparison.jsonl',sizes)
-            write_rows(out/'information-diagnostics.jsonl',diagnostics)
-            write_json(out/'manifest.json',dict(protocol=PROTOCOL,engine='official',sources=sources,
-                cases_sha256=sha256(out/'cases.jsonl'),seed=policy['seed'],max_new_tokens=args.max_new_tokens,
-                context_limit=args.context_limit,tokenizer=str(args.tokenizer),capacity_blocked=blocked,
+            metadata=dict(protocol=PROTOCOL,engine='official',sources=sources,
+                seed=policy['seed'],max_new_tokens=args.max_new_tokens,
+                context_limit=args.context_limit,tokenizer=str(args.tokenizer),
                 sampling_variant=name,sampling_policy=policy,
                 population_sampling_sha256=sources[str(args.sampling_release/'manifest.json')],
-                parent_budget=len(rows),actual_cases=len(cases),quality_filter=False,
+                parent_budget=len(rows),quality_filter=False,
                 response_match_policy=args.response_match_policy,
                 response_conditioning_reserve_tokens=teacher_input_reserve(tokenizer,args.max_new_tokens),
-                heldout_exposure='full recorded exposure; all batches must be merged at parent level',
-                history_policy='strictly prior facts, production Agent builders',model_calls=0,training_steps=0))
-            releases[name]=dict(cases=len(cases),parents=len(rows),capacity_blocked=blocked,
-                                manifest_sha256=sha256(out/'manifest.json'))
+                candidate_protocol=MIXED_SHORTLIST,
+                heldout_exposure='same within-query reconstructed shortlist as fit; outcome-conditioned candidates; natural parent sampling only',
+                history_policy='strictly prior facts, production Agent builders',model_calls=0,training_steps=0)
+            releases[name]=write_context_release(out,cases,metadata,tokenizer,policy)
         write_json(suite/'manifest.json',dict(protocol='sampling-context-suite-v1',releases=releases,
             sampling_release=str(args.sampling_release),sampling_sha256=identity['sampling_sha256'],
             default_variant=sampling['default_variant'],identity=identity))

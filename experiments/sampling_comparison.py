@@ -15,6 +15,7 @@ import time
 from agent_simulation.data.common import require,sha256,canonical_digest
 from agent_simulation.data.releases import published_directory,write_rows,write_json
 from agent_simulation.evaluation.star_requests import load_release
+from agent_simulation.datasets.customer_candidate_sampling import MIXED_SHORTLIST
 from agent_simulation.evaluation.customer_request_metrics import response_metrics
 from agent_simulation.evaluation.customer_run import RowJournal,run_lock
 from agent_simulation.agents.schemas import strict_json,validate_arguments,ArgumentValidationError
@@ -159,15 +160,15 @@ async def evaluate_async(args):
     cases,manifest=load_release(args.release)
     cases=[c for c in cases if c['role']==args.role]
     require(cases and all(c['partition']=='dev' for c in cases),'Development evaluation only')
-    require(all(c['evaluation_protocol']=='full_recorded_exposures' for c in cases if c['stage']=='response'),
-            'Natural development metrics require full exposure')
+    require(all(c['evaluation_protocol']==MIXED_SHORTLIST for c in cases if c['stage']=='response'),
+            'Sampling comparison requires the same frozen shortlist protocol as training; full exposure is diagnostic only')
     training=json.loads((args.training/'config.json').read_text()) if args.training else None
     require((args.variant=='zero_shot')==(training is None),'SFT variants require a completed training identity')
     if training is not None:
         require(json.loads((args.training/'result.json').read_text())['status']=='completed','Incomplete training')
     control=None if training is None else dict(base_config_sha256=training['identity']['base_config_sha256'],base_weight_sha256=training['identity']['base_weight_sha256'],hyperparameters={k:training['options'][k] for k in ('seed','epochs','rank','learning_rate','batch_size','accumulation','click_weight','purchase_weight','response_decision_weight','rationale_weight','tool_weight','format_weight','dtype','gradient_checkpointing','max_length')},steps=json.loads((args.training/'result.json').read_text())['steps'])
     identity=dict(variant=args.variant,training_control=control,cases_sha256=manifest['cases_sha256'],population_sampling_sha256=manifest['population_sampling_sha256'],
-        role=args.role,model=args.model,url=args.url,style='direct',seed=42,temperature=0,max_new_tokens=args.max_new_tokens,
+        role=args.role,candidate_protocol=MIXED_SHORTLIST if args.role=='customer' else 'pricing',model=args.model,url=args.url,style='direct',seed=42,temperature=0,max_new_tokens=args.max_new_tokens,
         training_manifest_sha256=sha256(args.training/'config.json') if args.training else None)
     if args.output.exists():
         require(args.resume and json.loads((args.output/'run.json').read_text())==identity,'Evaluation settings changed')
@@ -231,6 +232,9 @@ def compare_runs(args):
     for role in ('customer','seller'):
         group={v:r for (r_role,v),r in runs.items() if r_role==role}
         require('natural' in group and 'zero_shot' in group,'Compare natural SFT and zero-shot controls for both roles')
+        if role=='customer':
+            require(all(m.get('candidate_protocol')==MIXED_SHORTLIST for m,_,_ in group.values()),
+                    'Full-exposure or unspecified Customer reports cannot select shortlist sampling strength')
         reference,base,_=group['natural']
         metrics_key='response' if role=='customer' else 'seller'
         baseline=reference['metrics'][metrics_key]

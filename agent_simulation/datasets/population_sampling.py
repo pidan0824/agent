@@ -181,7 +181,7 @@ def prepare_population(args):
                 evaluation_reports=reports,information_quality='diagnostic only; no quality quotas or history gate',
                 coverage_pool={'response':'purchase_count>0 OR distinct_action_items>1','seller':'target differs from strictly prior quote'},
                 sampling='Seeded uniform parent sampling without replacement; coverage pool internally follows its empirical frequencies',
-                evaluation='Fixed hash-uniform temporal dev/audit parents; use full Customer exposure, no target-conditioned shortlists',
+                evaluation='Fixed hash-uniform temporal dev/audit parents; candidate construction is defined by the shared-context release',
                 fit_weighting='Equal parent-stage mass; no extra click/purchase loss multipliers in sampling comparison'))
     print(json.dumps(dict(output=str(args.output),population=population,variants=variants),ensure_ascii=False))
 

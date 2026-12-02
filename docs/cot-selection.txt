@@ -32,7 +32,11 @@
 默认读当前完整采样release；默认只构造fit/dev，audit的父请求已冻结但不提前生成评估。
 同父请求的训练短列表在所有补抽变体的并集上构造一次，保证候选与公共上下文一致。
 训练Response仍用同query曝光内的联合短列表；全部真实动作保留。
-自然dev/audit使用完整原曝光，超长输入走生产分批；评估必须先合并所有批次再按父请求计分。
+dev/audit与fit复用同一套weighted-recall-shortlist-v4构造，仍从同一次query的原曝光内选候选。
+各分区独立冻结；改变fit样本预算或补抽比例，不改变dev候选。超长时走生产分批，并按父请求合并计分。
+“自然”指父请求按自然分布抽样；候选保留真实动作，是离线重建短列表，不宣称其为自然全曝光或线上召回效果。
+实际仿真：search_products→平台Top-K（默认10）→CustomerAgent；Agent不把短列表扩回原始曝光。
+离线训练默认2–12件，曝光不足可更短，保留完整多商品动作时可超过名义上限；本次保持已有训练构造，不重训或改平台排序。
 目录包含natural、coverage-0p1、coverage-0p2、dev等独立当前格式release。
 构造中断可用同输出路径恢复raw-requests与parents journal；成功的原始请求不重读，末尾中断半行恢复，短列表缓存原子写入。
 设置/源文件身份变化明确报错；旧工作缓存不迁移。
@@ -46,10 +50,12 @@ capacity_blocked记录带教师条件的CoT容量；动作SFT与直接动作评�
 这一步导出真实动作SFT，隔离采样因素；不伪称为CoT SFT，也不证明CoT收益。
 Qwen3-32B同底座、相同训练超参/步数/总父请求数，各角色独立LoRA。
 导出时用实际训练编码记录非padding总token、assistant监督token和最大序列长度；父请求等量不代表token等量，本轮不称为严格等算力实验。
-  ./agent_simulation/python.sh -m experiments.sampling_comparison evaluate --release result/YOUR_CONTEXT_SUITE/dev --role customer --url SERVICE_URL --model MODEL --variant natural --training TRAINING_RUN --output result/YOUR_DEV_RUN
+  ./agent_simulation/python.sh -m experiments.sampling_comparison evaluate --release result/sft-dev-shortlists-v2-20261202 --role customer --url SERVICE_URL --model MODEL --variant natural --training TRAINING_RUN --output result/YOUR_DEV_RUN
 --role seller用于报价；未训练底座使用--variant zero_shot并省略--training。--training指向相应训练目录，记录训练身份；--resume仅恢复同次评估。
 报告：总体动作率偏差、购买请求漏判、多商品召回、完整动作匹配；Seller相对价格误差、误调价率、调价方向召回；失败数与分母显式报告。
-旧分层dev仅作诊断，不替代自然开发集总体效果。
+当前主开发集：result/sft-dev-shortlists-v2-20261202，保持原256个Response父请求及全部动作。
+result/sft-context-suite-v2-20261202/dev的全曝光Customer结果只作扩展诊断，不能用于当前短列表主流程选补抽强度。
+旧分层dev仅作场景诊断；主评估解释为自然抽父请求下的离线短列表效果。
 比较补抽组与自然SFT基线，并保留未训练底座对照；附报始终不行动/始终维持旧价的简单参照，避免将高频空动作或不调价带来的高分误读为能力改善；没有明确改善则保留自然基线，不能宣称某个百分比最优。
   ./agent_simulation/python.sh -m experiments.sampling_comparison compare --evaluations DEV_RUNS --output result/YOUR_COMPARISON
 固定audit仅在配置冻结后使用，不为选补抽强度反复查看。
