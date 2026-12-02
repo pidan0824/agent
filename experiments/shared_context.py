@@ -65,7 +65,7 @@ def customer_cases(catalog, args, tokenizer, sources, *, partitions=('fit', 'dev
                              response_action_mode=inp.get('response_action_mode', 'multi_item'))
                 if 'candidate_view' in inp:
                     state['candidate_view'] = deepcopy(inp['candidate_view'])
-                batches = response_batches(state, tokenizer, max_output_tokens=args.max_new_tokens)
+                batches = response_batches(state, tokenizer, max_output_tokens=args.max_new_tokens, response_style="cot")
                 for i, (batch, messages) in enumerate(batches):
                     ids = [p['item_id'] for p in batch['displayed_items']]
                     target = {k: [item for item in values if item in ids] for k, values in raw['response_target'].items()}

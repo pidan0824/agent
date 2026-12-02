@@ -116,6 +116,8 @@ vllm serve /path/to/Qwen3.5-9B --served-model-name qwen --language-model-only \
 
 Customer 可以按阶段指定服务模型。只训练 Response 时，用 `--customer-query-served-model qwen --customer-response-served-model customer-response`。如果有 Query adapter，把 `qwen` 换成服务注册的 Query adapter 名。阶段参数覆盖 `--customer-served-model` 的角色默认值。
 
+点击/购买评分器是 2026-11-13 专项实验保留的可选仿真对照，默认关闭；只有显式指定对应评分器模型和阈值才启用。当前官方 STaR 生成与筛选不使用这些评分器。
+
 点击评分可作为仿真对照启用。将逐商品 A/B/C/D 评分 adapter 注册为 `customer-click`，vLLM 服务增加 `--logprobs-mode processed_logprobs`，仿真增加 `--customer-click-ranker-served-model customer-click --customer-click-threshold 0.2509831265`。这个阈值来自 Qwen3.5-9B 排序损失实验的校准集。仿真对每条请求合并各批候选分数，在分数过阈值的商品中最多选三件点击，只启用点击评分时，购买仍由 Response 生成。其他评分模型应使用自己的校准阈值。
 
 购买评分可独立启用。将购买专项 adapter 注册为 `customer-purchase`，用 `--customer-purchase-ranker-served-model customer-purchase --customer-purchase-threshold 0.008164389371381513`。此阈值来自 Qwen3.5-9B 购买专项实验的校准集。每条请求在分数过阈值的商品中最多选三件购买，点击由其自身配置决定。两个评分器同时启用时，直接用两组分数生成点击和购买集合。
@@ -317,7 +319,7 @@ Query 按父请求构造一次，使用生成查询前的历史，不读取本�
 不会重建另一套上下文。新协议的 Query 也支持 concise 输出及三类任务的 direct/CoT 配对评估；
 Query 的盲预测文本匹配与给定标签后的解释分开报告。运行时通过 `simulation.run --response-style cot` 使用相同事实生成解释，
 日志保留解释，环境只收到动作；默认 `direct`。
-CoT 请求准备只对最终指令计算一次 token，不先测量普通版本；分批预算仍测量探测的候选批次。
+CoT 请求准备按最终指令计数；Response 分批也按最终 CoT 指令探测容量，再返回共享的普通消息供实际请求装饰，避免重复插入 CoT 指令。
 Response 分批共用一次事实投影和历史准备，候选对比按批次计算。
 已冻结的 release 直接复用保存的请求，不随当前提示词修改而重构。
 旧 readable/自主查证实验入口保留其原协议，不属于新的固定上下文链路。

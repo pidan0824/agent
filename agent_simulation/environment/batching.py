@@ -16,8 +16,9 @@ def response_batch_policy():
             "reserved_output_tokens": policy["reserved_output_tokens"]}
 
 
-def response_batches(state, tokenizer, *, max_output_tokens=0, prepared_history=None):
-    """Return each display slice with its exact, label-free model messages."""
+def response_batches(state, tokenizer, *, max_output_tokens=0, prepared_history=None, response_style="direct"):
+    """Return direct messages, sizing slices for the actual requested output style."""
+    require(response_style in ("direct", "cot"), "Unknown response style")
     require("candidate_batch" not in state, "Response already partitioned")
     items = state["displayed_items"]
     require(len({p["item_id"] for p in items}) == len(items), "Duplicate exposure item")
@@ -34,7 +35,11 @@ def response_batches(state, tokenizer, *, max_output_tokens=0, prepared_history=
             evidence["candidate_batch"] = {"request_item_count": len(items)}
         prompt = messages(view, response=True, prepared_history=history, prepared_evidence=evidence,
                           prepared_examples=examples)
-        return prompt, len(prompt_tokens(prompt, [], tokenizer))
+        measured = prompt
+        if response_style == "cot":
+            from agent_simulation.agents.context.requests import freeze_request
+            measured = freeze_request(view, stage="response", messages=prompt, style="cot")["messages"]
+        return prompt, len(prompt_tokens(measured, [], tokenizer))
 
     prompt, size = render(state)
     if size <= budget:

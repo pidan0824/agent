@@ -32,7 +32,7 @@ class CustomerAgent(BaseAgent):
     def _response_inputs(self, actor, *, state=None, expected_request_id=None, observe=True):
         return self.runtime.inputs.customer_responses(
             actor, self.tokenizer, state=state, max_output_tokens=getattr(self.model, "max_new_tokens", 0),
-            expected_request_id=expected_request_id, observe=observe,
+            expected_request_id=expected_request_id, observe=observe, response_style=self.response_style,
         )
 
     def prepare_requests(self, actor, *, response=False):
@@ -156,6 +156,11 @@ class CustomerAgent(BaseAgent):
             key: [p["item_id"] for p in pending["displayed_items"] if p["item_id"] in ids]
             for key, ids in selected.items()
         }
+        if batches[0][0].get("response_action_mode") == "single_item":
+            schema = action_output("response",
+                displayed_ids=[p["item_id"] for p in pending["displayed_items"]],
+                response_action_mode="single_item")["final_schemas"][0]
+            validate_arguments(args, schema)
         run["result"] = {"status": "staged", "response": args}
 
     def run(self, actor, *, defer_settlement=False):
@@ -359,12 +364,12 @@ class CustomerAgent(BaseAgent):
         displayed_ids = [product["item_id"] for product in state["displayed_items"]] if stage == "response" else None
         allow_wait = stage == "query" and "decision_time" in state
 
+        schemas = action_output(stage, allow_control_actions=allow_wait,
+            displayed_ids=displayed_ids, response_action_mode=state.get("response_action_mode", "multi_item"))["final_schemas"]
+        final_schema = schemas[0] if len(schemas) == 1 else {"anyOf": schemas}
+
         def validate(args):
-            if allow_wait and args in ({"action": "no_action"}, {"action": "exit"}):
-                return args
-            if stage == "response":
-                return validate_response(args, displayed_ids)
-            validate_arguments(args, action_output(stage)["final_schemas"][0])
+            validate_arguments(args, final_schema)
             return args
 
         if prompt is None:

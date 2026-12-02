@@ -228,13 +228,14 @@ class AgentContextBuilder:
         return profile, context
 
     def customer_responses(self, actor_id, tokenizer, *, state=None, max_output_tokens=0,
-                           expected_request_id=None, observe=True):
+                           expected_request_id=None, observe=True, response_style="direct"):
         """Build one response context, then partition its ordered display list."""
         context = self.customer(
             actor_id, response=True, expected_request_id=expected_request_id, observe=observe,
             state=state, memory_tokenizer=tokenizer,
         )
-        return response_batches(context, tokenizer, max_output_tokens=max_output_tokens)
+        return response_batches(context, tokenizer, max_output_tokens=max_output_tokens,
+                                response_style=response_style)
 
     def customer(self, actor_id, *, response=False, expected_request_id=None, observe=True,
                  state=None, memory_tokenizer=None):

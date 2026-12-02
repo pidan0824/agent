@@ -31,3 +31,5 @@ Seller 读取候选池 manifest.json 和 selected.parquet，不从旧 JSONL 清�
 注入式开发测试默认标明 backend=injected、model=null；实际生成端应传入明确 generation 元数据，不能将其视为已核验的 API 模型。
 
 验证：相关93项回归通过；全套首次运行1164项，5个测试类因默认临时盘不足6GiB未启动，2项跳过。将TMPDIR设为项目内目录后，仅重跑受影响测试类32项并全部通过。合计1196项、2项跳过。新默认池真实Seller样本已贯通候选读取、上下文构造、目标核对与冻结。
+
+Harness 边界修复：Response 的运行时、预览和共享 CoT 构造均传递 response_style，分批计入最终 CoT 指令；single_item 在模型输出及分批合并结果上使用现有动作 schema；base-release 短列表重建只依赖实际读取的来源，并补记读取的 report.json。54项相关回归通过，4条真实冻结案例用 Qwen tokenizer 验证候选与公开事实未变。评分器逻辑未修改。

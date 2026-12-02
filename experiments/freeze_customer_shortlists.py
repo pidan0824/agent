@@ -18,6 +18,21 @@ from agent_simulation.datasets.customer_scenes import DEFAULT_SHORTLIST_RELEASE,
 from agent_simulation.data.releases import write_json, write_rows, published_directory
 
 
+def source_fingerprints(args, partitions):
+    """Fingerprint only inputs consumed by this construction mode."""
+    paths = [args.plan, args.policy, args.recall_policy, args.catalog / "manifest.json",
+             Path("agent_simulation/datasets/customer_recall.py"),
+             Path("agent_simulation/datasets/customer_candidate_sampling.py"),
+             Path("agent_simulation/datasets/customer_scenes.py"), Path(__file__)]
+    if args.base_release:
+        paths.append(args.base_release / "report.json")
+        paths.extend(args.base_release / part / name for part in partitions
+                     for name in ("manifest.json", "scenes.jsonl"))
+    else:
+        paths.extend((args.source, args.selection))
+    return {str(path): sha256(path) for path in paths}
+
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--output',type=Path,default=DEFAULT_SHORTLIST_RELEASE)
@@ -52,6 +67,7 @@ def main():
         membership={r['session_id']:r['partition'] for r in plan['parent_plan']}
         require(len(requests)==len(membership) and {r['session_id'] for r in requests}==membership.keys(),'Incomplete parent source')
         coverage=[]
+    sources=source_fingerprints(args, plan["time_intervals_inclusive"])
     source_parent_count=len(requests)
     with closing(Catalog(args.catalog)) as cat:
         if not args.base_release:
@@ -97,11 +113,6 @@ def main():
                 require(product['price_raw']==prices[(raw['session_id'],inp['history_cutoff_exclusive'],product['item_id'])],'Current price differs')
                 price_count+=1
     with published_directory(args.output) as release:
-        sources={str(path):sha256(path) for path in (args.source,args.plan,args.selection,args.policy,args.recall_policy,Path("agent_simulation/datasets/customer_recall.py"),args.catalog/'manifest.json',
-            Path('agent_simulation/datasets/customer_candidate_sampling.py'),Path('agent_simulation/datasets/customer_scenes.py'),Path(__file__))}
-        if args.base_release:
-            sources.update({str(path):sha256(path) for part in plan['time_intervals_inclusive']
-                            for path in (args.base_release/part/'manifest.json',args.base_release/part/'scenes.jsonl')})
         provenance=json.loads(Path('agent_simulation/vendor/usermirrorer/PROVENANCE.json').read_text())
         report={}
         for partition in plan['time_intervals_inclusive']:
