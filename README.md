@@ -6,7 +6,7 @@
 
 ## 当前 CoT / SFT 采样入口
 
-正式父请求来自完整 Train 的时间划分 fit，配置见 [cot_selection.json](configs/cot_selection.json)，运行说明见 [采样与对照](docs/cot-selection.txt)。
+正式父请求来自完整 Train 的时间划分 fit，按场景最低覆盖加随机余量采样，冻结后轻量筛去没有基本决策信息的训练样本。配置见 [cot_selection.json](configs/cot_selection.json)，运行说明见 [采样与对照](docs/cot-selection.txt)。
 Customer Agent 接收平台 Top-K 短列表（仿真默认10件）。当前离线训练与主开发集统一使用同 query 曝光内的冻结短列表；全曝光评估仅作额外诊断。
 当前对齐后的主开发集为 `result/sft-dev-shortlists-v2-20261202`。下方早期发布路径保留为历史实验记录。
 

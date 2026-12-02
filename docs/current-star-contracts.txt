@@ -1,15 +1,15 @@
 当前 STaR 与正式采样入口（2026-12-02）
 
 默认正式采样已切换到完整官方Train的固定时间分区，详见 docs/cot-selection.txt。
-configs/cot_selection.json 为v2：取消人工场景比例、信息质量配额及重复的冻结后选样。
-原始父请求抽样 -> 生产上下文冻结 -> 官方STaR盲生成/条件回退 -> 当前格式SFT导出。
+configs/cot_selection.json 为v3：场景最低覆盖加随机余量，冻结后仅做一次轻量决策信息筛选。
+原始父请求按场景抽样 -> 生产上下文冻结 -> fit决策信息筛选 -> 官方STaR盲生成/条件回退 -> 当前格式SFT导出。
 开发集父请求固定自然抽样，Customer与fit统一使用同query内冻结短列表；全曝光和旧分层评估只保留诊断用途。
 
 命令顺序：
   ./agent_simulation/python.sh -m experiments.cot_selection --output result/NEW_PARENTS
   ./agent_simulation/python.sh -m experiments.star_curation prepare --sampling-release result/NEW_PARENTS --output result/NEW_CONTEXTS
-  ./agent_simulation/python.sh -m experiments.star_curation run --release result/NEW_CONTEXTS/natural --output tmp/NEW_RUN --url SERVICE_URL --model MODEL
-  ./agent_simulation/python.sh -m experiments.star_curation export --release result/NEW_CONTEXTS/natural --records tmp/NEW_RUN/records.jsonl --output result/NEW_SFT
+  ./agent_simulation/python.sh -m experiments.star_curation run --release result/NEW_CONTEXTS/scene-covered --output tmp/NEW_RUN --url SERVICE_URL --model MODEL
+  ./agent_simulation/python.sh -m experiments.star_curation export --release result/NEW_CONTEXTS/scene-covered --records tmp/NEW_RUN/records.jsonl --output result/NEW_SFT
 
 官方生成仍固定一次盲生成、失败一次条件生成。只检查格式与动作匹配，无语义评分器或新增解释筛选。
 Response购买正确、只多点击已购买商品可以保留；严格动作指标继续记录。
@@ -19,5 +19,5 @@ Response购买正确、只多点击已购买商品可以保留；严格动作指
 样本选择和上下文构造无GPU推理；训练或评估另行显式启动。
 
 数据、模型和运行产物留在服务器，不进入Git。旧发布和旧实验日志不删除。
-旧Seller等分层选样入口已移除，统一使用完整时间采样入口。
+旧Seller独立候选池入口已移除，场景覆盖统一配置于完整时间采样入口。
 旧仿真点击/购买评分器已删除，Customer最终动作直接来自Response模型；离线诊断指标保留。

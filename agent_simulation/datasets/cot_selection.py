@@ -1,7 +1,7 @@
-"""Describe frozen visible information for diagnostics, without selecting samples.
+"""Describe frozen visible information and identify empty decision contexts.
 
 Action labels stratify fit data only. Features come from the frozen public request.
-Information tiers never change membership or sampling weights.
+Information richness tiers remain diagnostic; only missing basic decision signals can exclude fit parents.
 """
 
 from difflib import SequenceMatcher
@@ -16,11 +16,51 @@ from agent_simulation.agents.prompts.seller import decode_input as decode_seller
 from agent_simulation.evaluation.shared_context import rebuild
 from agent_simulation.agents.actions import canonical_action
 
-VERSION = "visible-context-diagnostics-v3"
+VERSION = "visible-context-diagnostics-v4"
 
 
 def digest(value):
     return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+
+
+def decision_information(stage, view):
+    """Minimal public-input sufficiency, independent of labels and richness tiers."""
+    semantic_keys={'query','item_title','brand_name','category','category_level1_name',
+                   'category_level2_name','category_level3_name','intent','need','preference'}
+    def semantic(value):
+        if isinstance(value,dict):
+            return any((k in semantic_keys and isinstance(v,str) and known(v)) or semantic(v)
+                       for k,v in value.items())
+        return isinstance(value,list) and any(semantic(v) for v in value)
+    def price(value):
+        return type(value) in (int,float) and math.isfinite(value) and value>0
+    signals=[];missing=[]
+    if stage=='query':
+        sources=('short_term_memory','retrieved_context','behavioral_summary','long_term_memory')
+        signals=[name for name in sources if semantic(view.get(name))]
+        # Demographics or opaque item IDs alone cannot ground a specific search.
+        if not signals:missing.append('missing_search_topic_evidence')
+    elif stage=='response':
+        if known(view.get('query')):signals.append('current_query')
+        else:missing.append('missing_current_query')
+        if any(semantic(p) for p in view.get('displayed_items',[])):
+            signals.append('described_candidate')
+        else:missing.append('missing_candidate_description')
+    elif stage=='seller':
+        products=view['current_state']['products']
+        references={p['item_id']:p.get('competitors',[]) for p in view.get('external_reference',[])}
+        for product in products:
+            item=product['item_id']
+            described=semantic(product.get('product',{}))
+            priced=price(product.get('last_observed_quote',{}).get('price_raw')) or any(
+                price(p.get('reference_price_raw')) for p in references.get(item,[]))
+            if not described:missing.append('missing_product_description')
+            if not priced:missing.append('missing_price_anchor')
+        if products and not missing:signals.extend(['described_product','price_anchor'])
+        if not products:missing.append('missing_requested_product')
+    else:
+        raise ValueError(f'Unknown decision stage: {stage}')
+    return dict(usable=not missing,signals=signals,reasons=sorted(set(missing)))
 
 
 def describe(case, policy=None):
@@ -103,8 +143,15 @@ def describe(case, policy=None):
     # not resolved by majority vote or by selecting the easiest answer.
     public_key = digest([stage, case.get('action_mode'), case['direct_request']['messages']])
     scene = information if stage=='query' else features['behavior']
+    if stage=='response':
+        observed=case.get('source_response_target',case['target'])
+        clicked,purchased=observed['clicked_item_ids'],observed['purchased_item_ids']
+        scene=('multi_item' if len(set(clicked)|set(purchased))>1 else
+               'click_purchase' if clicked and purchased else 'click_only' if clicked else
+               'purchase_only' if purchased else 'no_action')
     if stage=='seller' and scene not in ('keep','up','down'):scene='other'
     return dict(case_id=case['case_id'], stage=stage, parent=parent, actor=str(case['actor_id']),
-                scene=scene, quality=tier, quality_reasons=reasons or ['limited_visible_signals'],
+                scene=scene, decision_information=decision_information(stage,view),
+                quality=tier, quality_reasons=reasons or ['limited_visible_signals'],
                 information=information, features=features, public_key=public_key,
                 label_key=digest(canonical_action(case['target'])), stratum=f"{features['behavior']}:{information}:{features.get('history', 'price')}")

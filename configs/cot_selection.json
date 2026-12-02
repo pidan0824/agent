@@ -1,5 +1,5 @@
 {
-  "schema": "cot-selection-policy-v2",
+  "schema": "cot-selection-policy-v3",
   "seed": 42,
   "time_intervals_inclusive": {
     "fit": [
@@ -32,16 +32,26 @@
       "seller": 1024
     }
   },
-  "coverage_fractions": [
-    0,
-    0.1,
-    0.2
-  ],
-  "default_coverage_fraction": 0,
   "features": {
     "query_recent_events": 3,
     "minimum_title_coverage": 0.5,
     "reference_max_age": 10000,
     "reference_title_similarity": 0.7
-  }
+  },
+  "scene_minimum": {
+    "query": {},
+    "response": {
+      "no_action": 4,
+      "click_only": 4,
+      "purchase_only": 4,
+      "click_purchase": 4,
+      "multi_item": 4
+    },
+    "seller": {
+      "keep": 4,
+      "up": 4,
+      "down": 4
+    }
+  },
+  "decision_information_filter": true
 }

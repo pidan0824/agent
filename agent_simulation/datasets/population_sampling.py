@@ -1,22 +1,21 @@
 """Sample complete temporal Train populations before constructing any contexts.
 
-Natural parents are hash-uniform without actor/quality quotas. A bounded part of
-the fit budget may be replaced by hash-uniform coverage-pool parents. Query and
-heldout membership never depend on the Response coverage fraction.
+Fit parents cover configurable action scenes, then fill uniformly without replacement.
+Query and heldout membership remain hash-uniform. Information screening happens
+after public contexts are frozen, without consulting unseen answers.
 """
 from collections import Counter
 from contextlib import closing
-from copy import deepcopy
 import json
 from pathlib import Path
 
 from agent_simulation.data.catalog import Catalog
 from agent_simulation.data.common import require, sha256, literal
 from agent_simulation.data.releases import published_directory, write_json, write_rows, read_rows
-from agent_simulation.datasets.selection_policy import load_policy, variant_name, coverage_slots
+from agent_simulation.datasets.selection_policy import load_policy
 
-DEFAULT_SAMPLING_RELEASE = Path('result/sft-population-v2-20261202')
-PROTOCOL = 'temporal-parent-sampling-v2'
+DEFAULT_SAMPLING_RELEASE = Path('result/sft-scene-parents-v3-20261202')
+PROTOCOL = 'temporal-parent-sampling-v3'
 
 
 def build_populations(con, dataset):
@@ -30,8 +29,8 @@ def build_populations(con, dataset):
                CASE WHEN len(clicked_item_ids)>0 AND len(purchased_item_ids)>0 THEN 'click_purchase'
                     WHEN len(clicked_item_ids)>0 THEN 'click_only'
                     WHEN len(purchased_item_ids)>0 THEN 'purchase_only' ELSE 'no_action' END scene,
-               len(purchased_item_ids)>0 OR
-                   len(list_distinct(list_concat(clicked_item_ids,purchased_item_ids)))>1 coverage,
+               CASE WHEN len(list_distinct(list_concat(clicked_item_ids,purchased_item_ids)))>1 THEN 'multi_item'
+                    ELSE scene END sampling_scene,
                CASE WHEN split IS DISTINCT FROM 'train' THEN 'non_train'
                     WHEN query_target IS NULL OR trim(query_target)='' THEN 'missing_query'
                     WHEN len(impressed_item_ids)=0 OR impressed_item_ids IS NULL THEN 'empty_exposure'
@@ -55,7 +54,7 @@ def build_populations(con, dataset):
                target_price_raw, previous_time, previous_price_raw,
                CASE WHEN target_price_raw=previous_price_raw THEN 'keep'
                     WHEN target_price_raw>previous_price_raw THEN 'up' ELSE 'down' END scene,
-               target_price_raw<>previous_price_raw coverage,
+               scene sampling_scene,
                abs(target_price_raw/previous_price_raw-1) relative_change,
                CASE WHEN split IS DISTINCT FROM 'train' THEN 'non_train'
                     WHEN previous_time IS NULL THEN 'missing_prior_quote'
@@ -76,7 +75,7 @@ def dict_rows(con, sql, parameters=()):
 def population_summary(con, table, intervals):
     result = {}
     for name, (lo, hi) in intervals.items():
-        groups = dict_rows(con, f"""SELECT scene,count(*) n,count(*) FILTER(WHERE coverage) coverage_n
+        groups = dict_rows(con, f"""SELECT scene,count(*) n
             FROM {table} WHERE history_cutoff_exclusive BETWEEN ? AND ? AND exclusion_reason IS NULL
             GROUP BY scene ORDER BY scene""", [lo, hi])
         excluded = dict(con.execute(f"""SELECT exclusion_reason,count(*) FROM {table}
@@ -90,41 +89,36 @@ def population_summary(con, table, intervals):
     return result
 
 
-def sample_parents(con, table, *, stage, partition, interval, budget, fraction, seed):
-    require(partition == 'fit' or fraction == 0, 'Heldout must use natural sampling')
-    require(stage != 'query' or fraction == 0, 'Query sampling cannot use current-response coverage')
-    lo, hi = interval
-    namespace = 'seller' if stage == 'seller' else 'customer'
-    eligible = f'exclusion_reason IS NULL AND history_cutoff_exclusive BETWEEN {int(lo)} AND {int(hi)}'
-    salt = literal(f'{seed}:{partition}:{namespace}:natural:')
-    natural = dict_rows(con, f"""SELECT * FROM {table} WHERE {eligible}
+def sample_parents(con, table, *, stage, partition, interval, budget, seed, scene_minimum=None):
+    minimum=scene_minimum or {}
+    require(not minimum or partition=='fit', 'Heldout must use natural sampling')
+    require(not minimum or stage!='query', 'Query sampling cannot use unseen response labels')
+    require(sum(minimum.values())<=budget, 'Scene minimums exceed budget')
+    lo,hi=interval
+    namespace='seller' if stage=='seller' else 'customer'
+    eligible=f'exclusion_reason IS NULL AND history_cutoff_exclusive BETWEEN {int(lo)} AND {int(hi)}'
+    salt=literal(f'{seed}:{partition}:{namespace}:natural:')
+    natural=dict_rows(con,f"""SELECT * FROM {table} WHERE {eligible}
         ORDER BY sha256({salt}||parent_id),parent_id LIMIT {int(budget)}""")
-    require(len(natural) == budget, f'{stage}/{partition}: budget {budget} exceeds eligible population {len(natural)}')
-    wanted = coverage_slots(budget, fraction)
-    kept = [dict(x, sampling_component='natural') for x in natural[:budget-wanted]]
-    excluded = [x['parent_id'] for x in kept]
-    coverage_salt = literal(f'{seed}:{partition}:{namespace}:coverage:')
-    extra = dict_rows(con, f"""SELECT * FROM {table} WHERE {eligible} AND coverage
-        AND parent_id NOT IN (SELECT unnest(?::VARCHAR[]))
-        ORDER BY sha256({coverage_salt}||parent_id),parent_id LIMIT {int(wanted)}""", [excluded]) if wanted else []
-    kept.extend(dict(x, sampling_component='coverage') for x in extra)
-    # Pool exhaustion returns remaining positions to the uniform natural sample, visibly.
-    ids = {x['parent_id'] for x in kept}
+    require(len(natural)==budget,f'{stage}/{partition}: budget {budget} exceeds eligible population {len(natural)}')
+    kept=[];shortfalls={}
+    for scene,n in sorted(minimum.items()):
+        rows=dict_rows(con,f"""SELECT * FROM {table} WHERE {eligible} AND sampling_scene=?
+            ORDER BY sha256({salt}||parent_id),parent_id LIMIT {int(n)}""",[scene])
+        kept.extend(dict(r,sampling_component='scene_minimum') for r in rows)
+        if len(rows)<n:shortfalls[scene]=n-len(rows)
+    ids={r['parent_id'] for r in kept}
     for row in natural:
-        if len(kept) == budget:
-            break
+        if len(kept)==budget:break
         if row['parent_id'] not in ids:
-            kept.append(dict(row, sampling_component='natural_backfill'))
-            ids.add(row['parent_id'])
-    require(len(kept) == budget and len({x['parent_id'] for x in kept}) == budget, 'Parent sampling lost uniqueness or budget')
-    for row in kept:
-        row.update(stage=stage, partition=partition, source_split='train')
-    report = dict(stage=stage, partition=partition, budget=budget, fraction=fraction,
-                  coverage_slots_requested=wanted, coverage_slots_actual=len(extra),
-                  natural_backfill=wanted-len(extra), scene_counts=dict(Counter(x['scene'] for x in kept)),
-                  coverage_parents=sum(bool(x['coverage']) for x in kept),
-                  unique_actors=len({x['actor_id'] for x in kept}))
-    return kept, report
+            kept.append(dict(row,sampling_component='uniform_remainder'));ids.add(row['parent_id'])
+    require(len(kept)==budget and len(ids)==budget,'Parent sampling lost uniqueness or budget')
+    for row in kept:row.update(stage=stage,partition=partition,source_split='train')
+    report=dict(stage=stage,partition=partition,budget=budget,scene_minimum=minimum,
+                scene_shortfalls=shortfalls,scene_counts=dict(Counter(x['sampling_scene'] for x in kept)),
+                action_scene_counts=dict(Counter(x['scene'] for x in kept)),
+                unique_actors=len({x['actor_id'] for x in kept}))
+    return kept,report
 
 
 def prepare_population(args):
@@ -157,30 +151,25 @@ def prepare_population(args):
                 for stage,n in policy['evaluation_budget'][part].items():
                     table = ('seller' if stage=='seller' else 'customer')+'_population'
                     rows, report = sample_parents(con,table,stage=stage,partition=part,interval=intervals[part],
-                                                 budget=n,fraction=0,seed=policy['seed'])
+                                                 budget=n,seed=policy['seed'])
                     data.extend(rows);reports.append(report)
                 filename=part+'.jsonl';write_rows(out/filename,data);files[filename]=sha256(out/filename)
                 heldout[part] = filename
-            query, report = sample_parents(con,'customer_population',stage='query',partition='fit',
-                interval=intervals['fit'],budget=policy['fit_budget']['query'],fraction=0,seed=policy['seed'])
-            reports.append(report)
-            for fraction in policy['coverage_fractions']:
-                name = variant_name(fraction);data=deepcopy(query);variant_reports=[]
-                for stage in ('response','seller'):
-                    table = ('seller' if stage=='seller' else 'customer')+'_population'
-                    rows, report = sample_parents(con,table,stage=stage,partition='fit',interval=intervals['fit'],
-                        budget=policy['fit_budget'][stage],fraction=fraction,seed=policy['seed'])
-                    data.extend(rows);variant_reports.append(report)
-                filename='fit-'+name+'.jsonl';write_rows(out/filename,data);files[filename]=sha256(out/filename)
-                variants[name]=dict(fraction=fraction,file=filename,reports=variant_reports)
+            data=[];fit_reports=[]
+            for stage,n in policy['fit_budget'].items():
+                table=('seller' if stage=='seller' else 'customer')+'_population'
+                rows,report=sample_parents(con,table,stage=stage,partition='fit',interval=intervals['fit'],
+                    budget=n,seed=policy['seed'],scene_minimum=policy['scene_minimum'][stage])
+                data.extend(rows);fit_reports.append(report)
+            filename='fit-scene-covered.jsonl';write_rows(out/filename,data);files[filename]=sha256(out/filename)
+            variants={'scene-covered':dict(file=filename,reports=fit_reports)}
             write_json(out/'population.json',population)
             write_json(out/'policy.json',policy)
             write_json(out/'manifest.json',dict(protocol=PROTOCOL,policy=policy,sources=sources,files=files,
                 population_sha256=sha256(out/'population.json'),variants=variants,heldout=heldout,
-                default_variant=variant_name(policy['default_coverage_fraction']),
-                evaluation_reports=reports,information_quality='diagnostic only; no quality quotas or history gate',
-                coverage_pool={'response':'purchase_count>0 OR distinct_action_items>1','seller':'target differs from strictly prior quote'},
-                sampling='Seeded uniform parent sampling without replacement; coverage pool internally follows its empirical frequencies',
+                default_variant='scene-covered',
+                evaluation_reports=reports,information_quality='Lightweight fit-only screening after freezing public requests; richness tiers diagnostic only',
+                sampling='Disjoint scene minimums, then hash-uniform remainder; Query and heldout hash-uniform',
                 evaluation='Fixed hash-uniform temporal dev/audit parents; candidate construction is defined by the shared-context release',
                 fit_weighting='Equal parent-stage mass; no extra click/purchase loss multipliers in sampling comparison'))
     print(json.dumps(dict(output=str(args.output),population=population,variants=variants),ensure_ascii=False))

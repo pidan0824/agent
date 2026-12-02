@@ -42,7 +42,7 @@ class ContextResumeTests(unittest.TestCase):
                 stack.enter_context(patch('experiments.shared_context.Catalog',return_value=CatalogFixture()))
                 stack.enter_context(patch('experiments.shared_context.customer_parent_cases',side_effect=build))
                 stack.enter_context(patch('experiments.shared_context.request_for',side_effect=lambda c,mode:c['student_request']))
-                stack.enter_context(patch('experiments.shared_context.describe',return_value={}))
+                stack.enter_context(patch('experiments.shared_context.describe',return_value={'scene':'query','decision_information':{'usable':True,'reasons':[]}}))
                 stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
                 with self.assertRaisesRegex(RuntimeError,'interrupted read'):prepare_shared(args)
                 journal=args.output.with_name(args.output.name+'.work')/'parents.jsonl'
@@ -89,7 +89,7 @@ class ContextResumeTests(unittest.TestCase):
                 prepare=stack.enter_context(patch('experiments.shared_context.prepare_scenes',side_effect=scenes))
                 stack.enter_context(patch('experiments.shared_context.customer_parent_cases',side_effect=build))
                 stack.enter_context(patch('experiments.shared_context.request_for',side_effect=lambda c,mode:c['student_request']))
-                stack.enter_context(patch('experiments.shared_context.describe',return_value={}))
+                stack.enter_context(patch('experiments.shared_context.describe',return_value={'scene':'query','decision_information':{'usable':True,'reasons':[]}}))
                 stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
                 prepare_shared(args)
             self.assertEqual(seen,[('fit',{'parent':1}),('dev',{'parent':2})])

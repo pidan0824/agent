@@ -1,65 +1,73 @@
-正式 SFT 采样与对照（2026-12-02）
+场景采样与轻量决策信息筛选（2026-12-02）
 
-当前采样入口
+正式流程
+  按场景抽父请求 -> 冻结生产上下文与短列表 -> 轻量信息筛选 -> STaR -> SFT导出。
+  当前优先保证场景覆盖和输入信息可用，比例对照留待后续训练效果评估。
+
+采样入口
   ./agent_simulation/python.sh -m experiments.cot_selection
-默认发布 result/sft-population-v2-20261202；新运行必须使用新输出目录。
-配置为 configs/cot_selection.json，schema=cot-selection-policy-v2。
-旧场景/质量配额配置不再兼容。此前302个父请求、旧Seller候选池和旧评估文件保留作历史实验，均不再是正式默认来源。
+默认发布 result/sft-scene-parents-v3-20261202；重复运行请指定新的 --output。
+配置 configs/cot_selection.json，schema=cot-selection-policy-v3。旧配置不迁移。
+来源为 result/lite-full-training-20261126/sft 内完整官方Train标签。
+固定时间区间：fit 1..655707，dev 655708..796215，audit 796216..936724（均包含端点）。
+完整fit池：Customer 376320请求，Seller 7882112报价；分区先于抽样。
+Seller前价严格早于目标时点；无效标签、缺失前价等结构问题单独报告。
 
-数据与时间
-  来源：result/lite-full-training-20261126/sft 内完整官方Train标签。
-  固定inclusive区间：fit 1..655707，dev 655708..796215，audit 796216..936724。
-  Customer fit 376320请求；Seller fit 7882112报价。
-  分区先于抽样。Seller前价必须严格早于目标时点，缺失前价/无效标签单独报告。
-  无历史、低信息、未知价格、同一用户的多个真实请求不按信息质量淘汰。
-  父请求按ID唯一；不按标题合并商品，不按相同公开上下文合并不同真实事件。
+场景与配置
+  fit_budget：Query/Response/Seller抽样前预算，当前各128个父请求。
+  scene_minimum：每类场景最低数量；先在场景内均匀抽取，再从完整fit池均匀补足。
+  Response：no_action、click_only、purchase_only、click_purchase、multi_item，默认各4。
+  多商品指点击/购买并集超过1件，优先归入multi_item；其余四类为单商品或空动作，分层互斥。
+  Seller：keep、up、down，默认各4。
+  Query按父请求均匀抽取，避免用尚未发生的查询或Response结果构造Query场景。
+  余额由固定seed的哈希随机顺序填充，不重复抽样。各场景实际数量可以高于最低数。
+  场景池不足时补足随机余量，并记录scene_shortfalls；不会伪造或重复稀缺样本。
+  dev/audit继续固定自然抽样，不随fit场景参数改变；不做信息淘汰。
+  当前正式版本只有scene-covered，无自动0/10%/20%试验分支。
 
-抽样
-  fit_budget分别控制Query/Response/Seller父请求数，默认各128。
-  Query为固定自然抽样，不随Response补抽变化。
-  每阶段总数固定，coverage_fraction份额的位置来自覆盖池，其余来自完整fit的均匀无放回抽样。
-  Response覆盖池：有购买或有多个不同商品行动的请求。
-  Seller覆盖池：相对严格前价发生上涨或下降。
-  覆盖池内部仍均匀抽真实父请求，不把四种动作、涨跌方向、价差幅度等再次均分。
-  覆盖池耗尽时回到自然抽样补足，并记录actual/backfill；不重复样本。
-  当前0/10%/20%是预先固定的对照点，不是已验证的最优比例；default=0。
-  seed绑定父请求与时间分区；改变补抽强度不改变开发集成员。
-  质量rich/usable/limited仅作information-diagnostics输出，无配额、无选样权重。
-  不叠加点击/购买正例loss加权；现有训练器按父请求-阶段归一化分批和变体。
+信息筛选
+  decision_information_filter：控制fit筛选，默认true。
+  依据模型实际可见的冻结公共请求；不读取真实动作来判断是否有信息。
+  Query：搜索记录、可理解的历史商品/品类/品牌或需求线索，至少一种。
+  Response：有当前query，且至少有一个带可理解商品描述的候选。
+  Seller：请求商品有可理解的描述，并有自身旧报价或公开报价参照。
+  人口属性和不透明ID本身不构成具体查询的依据。
+  无近期历史、单候选、相似候选、未行动、自身价格稳定或没有竞品，不单独淘汰。
+  rich/usable/limited丰富度继续仅作诊断；不按CoT长度、模型预测正确率、解释评分筛选。
+  同父请求的所有批次一起保留或剔除；保留时不修改标签或候选。
+  不自动补抽到原预算：报告抽样数、实际保留数与筛后场景缺口，避免悄悄改变分布。
 
 冻结与生成
   ./agent_simulation/python.sh -m experiments.star_curation prepare --output result/YOUR_CONTEXT_SUITE
-默认读当前完整采样release；默认只构造fit/dev，audit的父请求已冻结但不提前生成评估。
-同父请求的训练短列表在所有补抽变体的并集上构造一次，保证候选与公共上下文一致。
-训练Response仍用同query曝光内的联合短列表；全部真实动作保留。
-dev/audit与fit复用同一套weighted-recall-shortlist-v4构造，仍从同一次query的原曝光内选候选。
-各分区独立冻结；改变fit样本预算或补抽比例，不改变dev候选。超长时走生产分批，并按父请求合并计分。
-“自然”指父请求按自然分布抽样；候选保留真实动作，是离线重建短列表，不宣称其为自然全曝光或线上召回效果。
-实际仿真：search_products→平台Top-K（默认10）→CustomerAgent；Agent不把短列表扩回原始曝光。
-离线训练默认2–12件，曝光不足可更短，保留完整多商品动作时可超过名义上限；本次保持已有训练构造，不重训或改平台排序。
-目录包含natural、coverage-0p1、coverage-0p2、dev等独立当前格式release。
-构造中断可用同输出路径恢复raw-requests与parents journal；成功的原始请求不重读，末尾中断半行恢复，短列表缓存原子写入。
-设置/源文件身份变化明确报错；旧工作缓存不迁移。
-Response分批额外预留教师条件指令及动作输出预算，预留量不依赖真实label；相同冻结候选用于direct与CoT。
-capacity_blocked记录带教师条件的CoT容量；动作SFT与直接动作评估检查各自实际使用的输入，不误用该标记删除样本。
-  ./agent_simulation/python.sh -m experiments.star_curation run --release result/YOUR_CONTEXT_SUITE/natural --output tmp/YOUR_RUN --url SERVICE_URL --model MODEL
-  ./agent_simulation/python.sh -m experiments.star_curation export --release result/YOUR_CONTEXT_SUITE/natural --records tmp/YOUR_RUN/records.jsonl --output result/YOUR_COT_SFT
+默认读取当前父请求release，仅构造fit。需要单独冻结heldout时显式指定 --partitions dev。
+输出目录 scene-covered 包含：
+  cases.jsonl：筛后冻结样本；
+  rejected-cases.jsonl：剔除样本的完整冻结记录，便于定位和复核；
+  information-diagnostics.jsonl：全部抽样记录的信息诊断；
+  selection-report.json：筛选前后父请求数量、原因、分场景数量和缺口。
+上下文读取失败、格式错误、源文件变更仍抛出异常，不作为“低质量样本”静默跳过。
+中断可恢复同次raw请求和父请求journal；旧缓存不迁移。
+  ./agent_simulation/python.sh -m experiments.star_curation run --release result/YOUR_CONTEXT_SUITE/scene-covered --output tmp/YOUR_RUN --url SERVICE_URL --model MODEL
+  ./agent_simulation/python.sh -m experiments.star_curation export --release result/YOUR_CONTEXT_SUITE/scene-covered --records tmp/YOUR_RUN/records.jsonl --output result/YOUR_COT_SFT
+STaR仍一次盲生成、必要时一次条件回退；没有新语义评分器或CoT筛选层。
 
-采样强度SFT对照
-  ./agent_simulation/python.sh -m experiments.sampling_comparison export-actions --suite result/YOUR_CONTEXT_SUITE --output result/YOUR_ACTION_CONTROLS
-这一步导出真实动作SFT，隔离采样因素；不伪称为CoT SFT，也不证明CoT收益。
-Qwen3-32B同底座、相同训练超参/步数/总父请求数，各角色独立LoRA。
-导出时用实际训练编码记录非padding总token、assistant监督token和最大序列长度；父请求等量不代表token等量，本轮不称为严格等算力实验。
-  ./agent_simulation/python.sh -m experiments.sampling_comparison evaluate --release result/sft-dev-shortlists-v2-20261202 --role customer --url SERVICE_URL --model MODEL --variant natural --training TRAINING_RUN --output result/YOUR_DEV_RUN
---role seller用于报价；未训练底座使用--variant zero_shot并省略--training。--training指向相应训练目录，记录训练身份；--resume仅恢复同次评估。
-报告：总体动作率偏差、购买请求漏判、多商品召回、完整动作匹配；Seller相对价格误差、误调价率、调价方向召回；失败数与分母显式报告。
-当前主开发集：result/sft-dev-shortlists-v2-20261202，保持原256个Response父请求及全部动作。
-result/sft-context-suite-v2-20261202/dev的全曝光Customer结果只作扩展诊断，不能用于当前短列表主流程选补抽强度。
-旧分层dev仅作场景诊断；主评估解释为自然抽父请求下的离线短列表效果。
-比较补抽组与自然SFT基线，并保留未训练底座对照；附报始终不行动/始终维持旧价的简单参照，避免将高频空动作或不调价带来的高分误读为能力改善；没有明确改善则保留自然基线，不能宣称某个百分比最优。
-  ./agent_simulation/python.sh -m experiments.sampling_comparison compare --evaluations DEV_RUNS --output result/YOUR_COMPARISON
-固定audit仅在配置冻结后使用，不为选补抽强度反复查看。
+曝光与短列表
+实际平台search_products返回Top-K曝光短列表，默认10件，交给Customer决策。
+离线fit/dev/audit使用同query原始曝光内的weighted-recall-shortlist-v4，通常2–12件；
+保留真实多商品动作时可超过名义上限。各分区独立冻结，超长分批后按父请求计分。
+离线候选保留真实交互商品，是训练构造，不代表线上平台召回排序效果。
+direct与CoT使用相同冻结候选；教师条件额外预算不依赖真实label。
 
-只重建已有短列表的辅助入口
-  ./agent_simulation/python.sh -m experiments.freeze_customer_shortlists --base-release EXISTING --output NEW
-此入口要求显式固定父请求，不再暗中从旧预览池挑选或添加cold样本。
+固定评估与历史试验
+当前主开发集 result/sft-dev-shortlists-v2-20261202 保持不变。
+旧全曝光Customer结果仅作诊断；旧0/10%/20%动作SFT及sampling_comparison属于历史比例试验，
+不证明CoT收益，也不作为当前默认采样步骤。已有数据和模型保留，未自动重训。
+未来调整场景数量时使用新配置/新训练发布，与同一固定开发集对照。
+
+本次实际检查
+旧自然fit的384条真实冻结样本：361条通过，23条Query仅有人口属性而无主题线索。
+这是规则试跑统计，旧发布未被覆写。
+从新场景采样中挑选12条作检查（含2条刻意选出的空信息Query）：
+  result/sft-scene-preview-contexts-v3-20261202/scene-covered
+10条保留、2条剔除；5类Response和3类Seller全部保留，容量无阻塞。
+这12条是检查集，不用于估计总体剔除率，也未生成新的CoT或训练模型。

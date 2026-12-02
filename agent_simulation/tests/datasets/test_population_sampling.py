@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 import unittest
 import duckdb
 from agent_simulation.datasets.population_sampling import build_populations, sample_parents, population_summary
-from agent_simulation.datasets.selection_policy import load_policy, coverage_slots
+from agent_simulation.datasets.selection_policy import load_policy
 from experiments.star_curation import build_parser
 
 
@@ -13,25 +13,25 @@ class PopulationSamplingTests(unittest.TestCase):
     def setUp(self):
         self.con=duckdb.connect()
         self.con.execute("""CREATE TABLE candidates(parent_id VARCHAR,actor_id BIGINT,
-            history_cutoff_exclusive BIGINT,scene VARCHAR,coverage BOOLEAN,exclusion_reason VARCHAR)""")
+            history_cutoff_exclusive BIGINT,scene VARCHAR,sampling_scene VARCHAR,exclusion_reason VARCHAR)""")
         self.con.executemany('INSERT INTO candidates VALUES (?,?,?,?,?,?)',
-            [(str(i),i%7,i,'purchase' if i%5==0 else 'none',i%5==0,None) for i in range(1,301)])
+            [(str(i),i%7,i,'purchase' if i%5==0 else 'none','multi_item' if i%5==0 else 'none',None) for i in range(1,301)])
 
     def tearDown(self):
         self.con.close()
 
     def draw(self,**kw):
-        args=dict(stage='response',partition='fit',interval=(1,100),budget=40,fraction=0,seed=42)
+        args=dict(stage='response',partition='fit',interval=(1,100),budget=40,seed=42)
         args.update(kw)
         return sample_parents(self.con,'candidates',**args)
 
     def test_fixed_budget_no_duplicates_and_no_future_parents(self):
-        for f in (0,.1,.2):
-            rows,report=self.draw(fraction=f)
+        for n in (0,4,12):
+            rows,report=self.draw(scene_minimum={'multi_item':n})
             self.assertEqual(len(rows),40)
             self.assertEqual(len({r['parent_id'] for r in rows}),40)
             self.assertTrue(all(r['history_cutoff_exclusive']<=100 for r in rows))
-            self.assertEqual(report['coverage_slots_actual'],coverage_slots(40,f))
+            self.assertGreaterEqual(report['scene_counts'].get('multi_item',0),n)
 
     def test_natural_order_is_independent_of_storage_order_and_information(self):
         first=self.draw()[0]
@@ -43,22 +43,21 @@ class PopulationSamplingTests(unittest.TestCase):
 
     def test_query_and_heldout_do_not_use_response_coverage(self):
         query=self.draw(stage='query')[0]
-        self.con.execute('UPDATE candidates SET coverage=NOT coverage')
+        self.con.execute("UPDATE candidates SET sampling_scene='other'")
         self.assertEqual([r['parent_id'] for r in query],[r['parent_id'] for r in self.draw(stage='query')[0]])
         with self.assertRaisesRegex(ValueError,'Query'):
-            self.draw(stage='query',fraction=.2)
+            self.draw(stage='query',scene_minimum={'multi_item':4})
         for part,bounds in [('dev',(101,200)),('audit',(201,300))]:
             a=self.draw(partition=part,interval=bounds)[0]
-            self.draw(fraction=.2)
+            self.draw(scene_minimum={'multi_item':4})
             self.assertEqual(a,self.draw(partition=part,interval=bounds)[0])
             with self.assertRaisesRegex(ValueError,'Heldout'):
-                self.draw(partition=part,interval=bounds,fraction=.1)
+                self.draw(partition=part,interval=bounds,scene_minimum={'multi_item':4})
 
     def test_coverage_exhaustion_is_visible_and_backfilled_without_duplicates(self):
-        self.con.execute('UPDATE candidates SET coverage=false')
-        rows,report=self.draw(fraction=.2)
-        self.assertEqual(report['coverage_slots_actual'],0)
-        self.assertEqual(report['natural_backfill'],8)
+        self.con.execute("UPDATE candidates SET sampling_scene='none'")
+        rows,report=self.draw(scene_minimum={'multi_item':4})
+        self.assertEqual(report['scene_shortfalls'],{'multi_item':4})
         self.assertEqual({r['parent_id'] for r in rows},{r['parent_id'] for r in self.draw()[0]})
 
     def test_budget_larger_than_population_is_not_silent(self):
@@ -66,14 +65,14 @@ class PopulationSamplingTests(unittest.TestCase):
             self.draw(budget=101)
 
     def test_missing_time_boundary_is_counted_outside_partitions(self):
-        self.con.execute("INSERT INTO candidates VALUES ('missing',1,NULL,'none',false,NULL)")
+        self.con.execute("INSERT INTO candidates VALUES ('missing',1,NULL,'none','none',NULL)")
         report=population_summary(self.con,'candidates',{'fit':(1,100),'dev':(101,200),'audit':(201,300)})
         self.assertEqual(report['source_rows'],301)
         self.assertEqual(report['outside_declared_intervals'],1)
 
     def test_current_cli_uses_population_release(self):
         args=build_parser().parse_args(['prepare','--output','unused'])
-        self.assertEqual(str(args.sampling_release),'result/sft-population-v2-20261202')
+        self.assertEqual(str(args.sampling_release),'result/sft-scene-parents-v3-20261202')
         self.assertFalse(hasattr(args,'seller_pool'))
         self.assertFalse(hasattr(args,'customer'))
 
@@ -96,5 +95,5 @@ class SellerBoundaryTests(unittest.TestCase):
             build_populations(c,root)
             self.assertEqual(c.execute("SELECT previous_time,previous_price_raw,scene FROM seller_population WHERE parent_id='s1'").fetchone(),(10,100,'down'))
             self.assertEqual(c.execute("SELECT exclusion_reason FROM seller_population WHERE parent_id='missing'").fetchone()[0],'missing_prior_quote')
-            rows,_=sample_parents(c,'seller_population',stage='seller',partition='fit',interval=(1,20),budget=1,fraction=0,seed=42)
+            rows,_=sample_parents(c,'seller_population',stage='seller',partition='fit',interval=(1,20),budget=1,seed=42)
             self.assertEqual([r['parent_id'] for r in rows],['s1'])

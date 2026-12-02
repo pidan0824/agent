@@ -16,7 +16,7 @@ def build_parser():
     p=sub.add_parser('prepare',help='Freeze complete-population parent variants and natural heldout contexts')
     p.add_argument('--sampling-release',type=Path,default=DEFAULT_SAMPLING_RELEASE)
     p.add_argument('--recall-policy',type=Path)
-    p.add_argument('--partitions',nargs='+',choices=('fit','dev','audit'),default=['fit','dev'])
+    p.add_argument('--partitions',nargs='+',choices=('fit','dev','audit'),default=['fit'])
     p.add_argument('--catalog',type=Path,default=Path('data/kuaisearch/lite/source/catalog'))
     p.add_argument('--tokenizer',default='models/Qwen3-32B')
     p.add_argument('--response-match-policy',choices=('exact','purchase_compatible'),default='purchase_compatible')

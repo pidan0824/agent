@@ -1,5 +1,5 @@
 """Freeze sampled parents through the production Agent context builders."""
-from collections import defaultdict
+from collections import Counter
 from contextlib import closing
 from copy import deepcopy
 import json
@@ -87,18 +87,46 @@ def seller_parent_case(catalog, row, source_hash):
 
 
 def write_context_release(out,cases,metadata,tokenizer,policy):
-    """Publish the same frozen request format for training and heldout cohorts."""
+    """Screen fit parents once, then publish their unchanged frozen requests."""
+    diagnostics=[describe(c,policy) for c in cases]
+    def parent(c):
+        return (c['partition'],c['stage'],str(c.get('source_request_id',c['case_id'])))
+    rejected_parents={parent(c) for c,d in zip(cases,diagnostics)
+                      if c['partition']=='fit' and policy['decision_information_filter']
+                      and not d['decision_information']['usable']}
+    rejected=[c for c in cases if parent(c) in rejected_parents]
+    retained=[c for c in cases if parent(c) not in rejected_parents]
+    require(retained,'Decision-information screening left no usable cases')
+    parent_scenes={parent(c):(c['stage'],d['scene']) for c,d in zip(cases,diagnostics)}
+    before=Counter(parent_scenes.values())
+    after=Counter(scene for key,scene in parent_scenes.items() if key not in rejected_parents)
+    fit_after=Counter(scene for key,scene in parent_scenes.items() if key[0]=='fit' and key not in rejected_parents)
+    shortfalls={stage:{scene:n-fit_after[stage,scene] for scene,n in minimum.items() if fit_after[stage,scene]<n}
+                for stage,minimum in policy['scene_minimum'].items()} if any(c['partition']=='fit' for c in cases) else {}
+    report=dict(enabled=policy['decision_information_filter'],scope='fit parents only',
+        input_parents=len({parent(c) for c in cases}),accepted_parents=len({parent(c) for c in retained}),
+        rejected_parents=len(rejected_parents),
+        rejection_reasons=dict(Counter(reason for c,d in zip(cases,diagnostics) if parent(c) in rejected_parents
+                                       for reason in d['decision_information']['reasons'])),
+        scene_counts=[dict(stage=stage,scene=scene,before=n,after=after[stage,scene])
+                      for (stage,scene),n in sorted(before.items())],
+        scene_shortfalls={stage:missing for stage,missing in shortfalls.items() if missing})
     sizes=[dict(case_id=c['case_id'],
                 input_tokens=len(prompt_tokens(c['student_request']['messages'],[],tokenizer)),
-                conditioned_input_tokens=len(prompt_tokens(request_for(c,'answer_conditioned')['messages'],[],tokenizer))) for c in cases]
+                conditioned_input_tokens=len(prompt_tokens(request_for(c,'answer_conditioned')['messages'],[],tokenizer))) for c in retained]
     limit=min(metadata['context_limit']-metadata['max_new_tokens'],input_token_budget(metadata['max_new_tokens']))
     blocked=[r['case_id'] for r in sizes if r['conditioned_input_tokens']>limit]
-    write_rows(out/'cases.jsonl',cases)
+    write_rows(out/'cases.jsonl',retained)
+    write_rows(out/'rejected-cases.jsonl',rejected)
     write_rows(out/'input-comparison.jsonl',sizes)
-    write_rows(out/'information-diagnostics.jsonl',[describe(c,policy) for c in cases])
+    write_rows(out/'information-diagnostics.jsonl',diagnostics)
+    write_json(out/'selection-report.json',report)
     write_json(out/'manifest.json',dict(metadata,cases_sha256=sha256(out/'cases.jsonl'),
-               capacity_blocked=blocked,actual_cases=len(cases)))
-    return dict(cases=len(cases),parents=metadata['parent_budget'],capacity_blocked=blocked,
+               quality_filter=any(c['partition']=='fit' for c in cases) and policy['decision_information_filter'],
+               selection_report_sha256=sha256(out/'selection-report.json'),
+               capacity_blocked=blocked,actual_cases=len(retained),actual_parents=report['accepted_parents']))
+    return dict(cases=len(retained),parents=report['accepted_parents'],rejected_parents=len(rejected_parents),
+                scene_shortfalls=report['scene_shortfalls'],capacity_blocked=blocked,
                 manifest_sha256=sha256(out/'manifest.json'))
 
 
@@ -125,7 +153,8 @@ def prepare_shared(args):
                   response_match_policy=args.response_match_policy,recall=recall,partitions=args.partitions,
                   code_sha256={p:sha256(Path(p)) for p in (
                       'experiments/shared_context.py','agent_simulation/datasets/customer_scenes.py',
-                      'agent_simulation/agents/prompts/rationale.py','agent_simulation/environment/batching.py')})
+                      'agent_simulation/agents/prompts/rationale.py','agent_simulation/environment/batching.py',
+                      'agent_simulation/datasets/cot_selection.py','agent_simulation/datasets/selection_policy.py')})
     work=args.output.with_name(args.output.name+'.work');work.mkdir(parents=True,exist_ok=True)
     if (work/'identity.json').exists():
         require(json.loads((work/'identity.json').read_text())==identity,'Context work settings changed; use a new output')
@@ -196,7 +225,7 @@ def prepare_shared(args):
                 context_limit=args.context_limit,tokenizer=str(args.tokenizer),
                 sampling_variant=name,sampling_policy=policy,
                 population_sampling_sha256=sources[str(args.sampling_release/'manifest.json')],
-                parent_budget=len(rows),quality_filter=False,
+                parent_budget=len(rows),
                 response_match_policy=args.response_match_policy,
                 response_conditioning_reserve_tokens=teacher_input_reserve(tokenizer,args.max_new_tokens),
                 candidate_protocol=MIXED_SHORTLIST,
