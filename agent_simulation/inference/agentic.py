@@ -109,6 +109,19 @@ class AgenticClient:
                 raise ModelOutputError("Tool-call finish reason without calls", raw_output=message)
             if not calls and not reply["content"]:
                 raise ModelOutputError("Empty agentic response", raw_output=message)
+            if not calls and request.get("final_schema") and "response_format" in payload:
+                from agent_simulation.inference.client import finish_reply
+                changes = []
+                try:
+                    normalized = finish_reply(reply["content"], finished=True,
+                        request={"json_schema": request["final_schema"]}, call_id=call_id, audit=changes)
+                except ModelOutputError as error:
+                    error.raw_output = deepcopy(message)
+                    raise
+                finally:
+                    if changes:
+                        record["normalizations"] = changes
+                reply["content"] = normalized["content"]
             record["finished"] = True
             return reply
         except Exception as error:

@@ -91,6 +91,7 @@ class MainTests(unittest.TestCase):
                 "--model", "fixture", "--output", str(output), "--sellers", "6", "85",
                 "--customers", "1", "--ticks", "1", "--history-retrieval", "structured",
                 "--customer-adapter", "fixture/customer", "--seller-adapter", "fixture/seller",
+                "--response-style", "direct",
                 "--max-concurrent-requests", "2", "--request-timeout", "10"])
             prefix = "agent_simulation.simulation.run."
             with (patch(prefix + "QwenLocal", WorkerFixture),

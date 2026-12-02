@@ -135,6 +135,14 @@ def aggregate(cases,records):
     query=dict(parents=len(queries),exact=sum(r['exact'] for r in queries)/len(queries) if queries else None,
                invalid=sum(not r['valid'] for r in queries),
                interpretation='Exact query wording is descriptive, not a semantic quality or selection criterion')
+    if queries:
+        from agent_simulation.evaluation.query_metrics import query_metrics
+        query_rows=[dict(sample_id=r['parent_id'],status='ok' if r['valid'] else 'invalid',
+                         prediction={'query':r['prediction']},target={'query':r['target']}) for r in queries]
+        semantic=query_metrics(query_rows,[r for r in query_rows if r['status']=='ok'])
+        query.update(semantic)
+        for row in queries:
+            row['semantic_similarity']=semantic['semantic_similarity_by_sample'][row['parent_id']]
     return dict(response=metrics,seller=seller,query=query),dict(response=rows,seller=sellers,query=queries)
 
 

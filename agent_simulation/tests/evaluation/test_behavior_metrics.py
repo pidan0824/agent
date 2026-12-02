@@ -158,7 +158,7 @@ class BehaviorTests(unittest.TestCase):
         ]
         encoder = Mock()
         encoder.encode_many.return_value = [np.array([0.8, 0.6]), np.array([1.0, 0.0])]
-        with patch("agent_simulation.evaluation.micro.behavior_prediction.bge_encoder",
+        with patch("agent_simulation.evaluation.query_metrics.bge_encoder",
                    return_value=(encoder, "fixture-bge")):
             metrics = summarize(rows)["query"]
         encoder.encode_many.assert_called_once_with(["保温水杯", "保温杯"])
@@ -504,7 +504,7 @@ class BehaviorTests(unittest.TestCase):
                     text(query)
                 saved = {"stage": "query", "sample_id": "query:1", "status": "ok",
                          "prediction": {"query": query}, "target": sample["target"]}
-                with patch("agent_simulation.evaluation.micro.behavior_prediction.bge_encoder",
+                with patch("agent_simulation.evaluation.query_metrics.bge_encoder",
                            side_effect=AssertionError("Invisible query reached encoder")):
                     metrics = summarize([saved])["query"]
                 self.assertEqual(metrics["invalid"], 1)

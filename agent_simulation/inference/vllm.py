@@ -126,7 +126,7 @@ class VLLMClient:
                 request=deepcopy(request), raw_output=raw, finished=finished,
                 input_tokens=data['usage']['prompt_tokens'], output_tokens=data['usage']['completion_tokens'],
                 seconds=time.monotonic() - started))
-        return finish_reply(raw, finished=finished, request=request)
+        return finish_reply(raw, finished=finished, request=request, call_id=call_id)
 
     async def acomplete(self, request, *, call_id):
         return await asyncio.to_thread(self.complete, request, call_id=call_id)

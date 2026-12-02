@@ -209,7 +209,7 @@ class QwenLocal:
                     "seconds": time.monotonic() - started,
                 }
             )
-        return finish_reply(raw, finished=finished, request=request)
+        return finish_reply(raw, finished=finished, request=request, call_id=call_id)
 
 
 class PrefixCache:

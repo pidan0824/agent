@@ -88,6 +88,29 @@ def single_item_schema(ids, *, compact=False):
     return {"enum": actions} if compact else {"anyOf": [{"const": action} for action in actions]}
 
 
+
+def normalize_response_sets(value):
+    """Remove repeated IDs without changing a Response's selected item sets."""
+    normalized = deepcopy(value)
+    if not isinstance(normalized, dict):
+        return normalized, []
+    action = normalized.get("action", normalized)
+    fields = {"clicked_item_ids", "purchased_item_ids"}
+    if not isinstance(action, dict) or set(action) != fields:
+        return normalized, []
+    changes = []
+    for field in sorted(fields):
+        ids = action[field]
+        if not isinstance(ids, list) or not all(type(item) is int and item > 0 for item in ids):
+            continue
+        unique = list(dict.fromkeys(ids))
+        if unique != ids:
+            changes.append(dict(kind="deduplicate_response_ids", field=field,
+                                before=list(ids), after=unique))
+            action[field] = unique
+    return normalized, changes
+
+
 def canonical_action(action):
     """Normalize ordering only; callers still validate the action schema first."""
     if set(action) == {"clicked_item_ids", "purchased_item_ids"}:

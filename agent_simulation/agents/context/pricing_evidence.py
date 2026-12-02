@@ -193,6 +193,7 @@ def project_seller(state, *, include_audit=True):
             require(c['seller_id']!=seller and c['reference_price_time_index']<cutoff,'Foreign/future public quote')
             card={k:deepcopy(v) for k,v in c.items() if k not in ('purchase_records','simulation_price')}
             card['source']='public_observed'
+            card['relation']='other_shop_item'
             card['quote_recency']='recent_window' if c['reference_price_time_index']>=m['window']['start_inclusive'] else 'older_reference'
             if 'simulation_price' in c:
                 require(sim_end is not None,'Simulation price without simulation clock')
@@ -243,7 +244,9 @@ def project_seller(state, *, include_audit=True):
         profile = details.get(item, next((p for p in products if p['item_id'] == item), {}))
         if item not in owned_ids and group['ref'] not in memory_refs and not usable_reference(profile, targets):
             continue
-        entry = dict(evidence_ref=group['ref'], source=group['source'], item_id=item)
+        entry = dict(evidence_ref=group['ref'], source=group['source'], item_id=item,
+                     relation='target_item_history' if item in state.get('requested_price_item_ids', owned_ids)
+                     else 'same_shop_other_item')
         if item not in owned_ids:
             entry['product'] = {k: v for k, v in profile.items()
                                 if k in ('item_title', 'brand_name', 'category_level3_name')}

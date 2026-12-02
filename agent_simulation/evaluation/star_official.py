@@ -187,3 +187,43 @@ def training_rows(cases, selected):
             "action_mode": case.get("action_mode", "single_item" if case["role"] == "customer" else "prices"),
         })
     return result
+
+
+def preference_candidates(cases, result):
+    """Pair successful rationalization with the complete, wrong blind attempt.
+
+    This is an observed-action preference candidate, not a proof that the
+    chosen prose is better. Query wording differences need semantic review.
+    """
+    require(all(c['partition'] == 'fit' and c['source_split'] == 'train' for c in cases),
+            'DPO candidates must come from fit training cases')
+    exported = {row['case_id']: row for row in training_rows(cases, result['selected'])}
+    records = {(row['case_id'], row['generation_mode']): row for row in result['records']}
+    checks = {(row['case_id'], row['generation_mode']): row for row in result['decisions']}
+    pairs = []
+    for case in cases:
+        key = case['case_id']
+        blind = records.get((key, 'blind'))
+        chosen = records.get((key, 'answer_conditioned'))
+        if chosen is None or key not in exported:
+            continue
+        before, after = checks[key, 'blind'], checks[key, 'answer_conditioned']
+        if before['accepted'] or not before['valid_format'] or not after['accepted']:
+            continue
+        row = deepcopy(exported[key])
+        row.pop('messages'); row.pop('sft_objective'); row.pop('min_rationale_scenes')
+        chosen_id = row.pop('trajectory_id')
+        row.update(
+            prompt=deepcopy(case['student_request']['messages']),
+            chosen=[deepcopy(chosen['messages'][-1])],
+            rejected=[deepcopy(blind['messages'][-1])],
+            chosen_trajectory_id=chosen_id,
+            rejected_trajectory_id=digest([ENGINE, case['student_request']['messages'], blind['messages'][-1]]),
+            chosen_task_id=chosen['task_id'], rejected_task_id=blind['task_id'],
+            chosen_generation=deepcopy(chosen['generation']), rejected_generation=deepcopy(blind['generation']),
+            preference_basis='observed_query_wording' if case['stage'] == 'query' else 'observed_action_match',
+            preference_status='semantic_review_needed' if case['stage'] == 'query' else 'action_preference',
+            preference_scope='Same public student prompt; chosen action matches the log. Prose quality is not ranked.',
+        )
+        pairs.append(row)
+    return pairs

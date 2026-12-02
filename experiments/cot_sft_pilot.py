@@ -695,19 +695,16 @@ def comparison(args):
             for stratum in sorted({cases[k]["stratum"] for k in response})}
     queries=[k for k in predictions["sft"] if cases[k]["stage"]=="query"]
     if queries:
-        from agent_simulation.agents.retrieval.bge_encoder import bge_encoder
-        encoder,_=bge_encoder(Path("models/bge-small-zh-v1.5"),device="cpu")
-        targets=np.asarray(encoder.encode_many([cases[k]["target"]["query"] for k in queries]),float)
+        from agent_simulation.evaluation.query_metrics import query_metrics
+        from agent_simulation.agents.schemas import has_visible_text
         qvalues={}
         for name,records in predictions.items():
-            valid=[records[k]["status"]=="ok" and bool(records[k]["prediction"]["query"].strip()) for k in queries]
-            report["invalid"][name]+=sum(records[k]["status"]=="ok" and not ok for k,ok in zip(queries,valid))
-            # The encoder rejects empty strings. Placeholder embeddings are always masked to zero.
-            texts=[records[k]["prediction"]["query"] if ok else "invalid query output" for k,ok in zip(queries,valid)]
-            embeddings=np.asarray(encoder.encode_many(texts),float)
-            norms=np.linalg.norm(targets,axis=1)*np.linalg.norm(embeddings,axis=1)
-            scores=np.sum(targets*embeddings,axis=1)/np.maximum(norms,1e-12)
-            qvalues[name]=[float(v) if ok else 0. for ok,v in zip(valid,scores)]
+            rows=[dict(sample_id=k, prediction=records[k].get("prediction"),
+                       target=cases[k]["target"], status=records[k]["status"]) for k in queries]
+            valid=[r for r in rows if r["status"]=="ok" and has_visible_text(r["prediction"]["query"])]
+            report["invalid"][name]+=sum(r["status"]=="ok" for r in rows)-len(valid)
+            metrics=query_metrics(rows,valid)
+            qvalues[name]=[metrics["semantic_similarity_by_sample"][k] for k in queries]
         report["customer_query_cosine"]=paired(qvalues["zero_shot"],qvalues["sft"])
     seller=[k for k in predictions["sft"] if cases[k]["stage"]=="seller"]
     if seller:

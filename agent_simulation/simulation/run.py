@@ -24,6 +24,29 @@ from agent_simulation.agents.customer import CustomerAgent
 from agent_simulation.agents.seller import SellerAgent
 
 
+
+def resolve_response_styles(args):
+    """Bind each Agent to its adapter's output contract, with explicit overrides."""
+    from agent_simulation.inference.local.checkpoints import adapter_training_identity, training_response_style
+    result = {}
+    for role in ("customer", "seller"):
+        requested = getattr(args, role + "_response_style", None) or getattr(args, "response_style", "auto")
+        if requested != "auto":
+            require(requested in ("direct", "cot"), "Unknown response style")
+            result[role] = requested
+            continue
+        adapter = getattr(args, role + "_adapter", None)
+        if adapter:
+            result[role] = training_response_style(adapter_training_identity(adapter, role))
+            continue
+        remote = getattr(args, role + "_served_model", None) or getattr(args, "served_model", None)
+        if role == "customer":
+            remote = remote or getattr(args, "customer_query_served_model", None) or getattr(args, "customer_response_served_model", None)
+        require(not remote, f"Served model metadata cannot determine {role} output style; set --{role}-response-style or --response-style")
+        result[role] = "direct"
+    return result
+
+
 @contextmanager
 def load_default_model(args):
     """Own the shared inference process for the lifetime of one simulation run."""
@@ -174,6 +197,7 @@ def run(args, *, load_model=None):
     require(args.max_concurrent_requests > 0, "Expected positive max concurrent requests")
     require(math.isfinite(args.request_timeout) and args.request_timeout > 0,
             "Expected a finite positive request timeout")
+    response_styles = resolve_response_styles(args)
     require(not args.output.exists(), "Use a new output directory for each independent run")
     args.output.mkdir(parents=True)
     report = {
@@ -182,6 +206,7 @@ def run(args, *, load_model=None):
         "training": False,
         "search_backend": args.search_backend,
         "behavior_validated": False,
+        "response_styles": response_styles,
         "config": {k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()},
     }
     write_report(args.output / "report.json", report)
@@ -288,7 +313,7 @@ def run(args, *, load_model=None):
             model,
             model.tokenizer,
             summary_models=memory,
-            response_style=getattr(args, "response_style", "direct"),
+            response_style=response_styles["seller"],
             price_batch_size=getattr(args, "seller_price_batch_size", 1),
             price_concurrency=args.max_concurrent_requests,
             agentic_model=agentic_model if getattr(args, "seller_agentic", False) else None,
@@ -299,7 +324,7 @@ def run(args, *, load_model=None):
             model,
             model.tokenizer,
             summary_models=memory,
-            response_style=getattr(args, "response_style", "direct"),
+            response_style=response_styles["customer"],
             response_concurrency=args.max_concurrent_requests,
             agentic_model=agentic_model if getattr(args, "customer_agentic", False) else None,
             agentic_options=customer_options,
@@ -389,8 +414,12 @@ def parser():
     p.add_argument("--ticks", type=int, default=3)
     p.add_argument("--fixed-horizon", action="store_true",
                    help="Continue to --ticks after all Customers exit")
-    p.add_argument("--response-style", choices=("direct", "cot"), default="direct",
-                   help="Shared facts with action-only or rationale/action output")
+    p.add_argument("--response-style", choices=("auto", "direct", "cot"), default="auto",
+                   help="Auto uses each local adapter's training contract; served models need an explicit style")
+    p.add_argument("--customer-response-style", choices=("direct", "cot"),
+                   help="Customer-only override, including externally served adapters")
+    p.add_argument("--seller-response-style", choices=("direct", "cot"),
+                   help="Seller-only override, including externally served adapters")
     p.add_argument("--max-new-tokens", type=int, default=2048)
     p.add_argument("--seller-price-batch-size", type=int, choices=range(1, 17), default=1,
                    help="Explicit targets per decision; default 1 matches single-product SFT")

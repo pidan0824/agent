@@ -307,14 +307,21 @@ STaR 的 `prepare/run/export` 只使用当前官方入口，实际调用
 `6ffd3c4743da6c7a7369834c434359d9f7e0ac38`。每条先盲生成一次，失败才带答案生成一次，
 默认输出上限 512 tokens；已冻结 release 继续使用自身预算。
 Seller 保持原价也参与。成功的两种输出合并到每个角色的 `*-sft.jsonl`，学生输入移除答案提示。
+导出同时生成 `*-dpo-candidates.jsonl`：仅配对同一 fit/train 场景中格式完整但动作未命中的盲生成与成功回退。
+两侧训练输入统一为原始公开学生请求，保留生成分支来源；私有答案条件不进入 prompt。
+这些是行为偏好候选，不代表解释文本已获得质量排序；Query 标为 `semantic_review_needed`，先确认语义差异再作为负例。
+验证集不进入这些训练候选；导出不会自动启动 DPO。
 源码来源、完整补丁和后端差异见 [third_party/README.md](../third_party/README.md)。
 原生 `iteration_train.py` 保留未改，但其 GPT-J/TPU 多轮训练尚未接到 Qwen；当前只接通官方生成/筛选与训练数据导出。
 当前入口不接收旧记录或旧协议，不做迁移、补字段或旧提示词兼容。记录格式为 `official-star-record-v2`；旧记录需要重新生成。
 Query 按父请求构造一次，使用生成查询前的历史，不读取本次查询标签或曝光候选；`query_enabled=false` 的父请求按上游选择跳过。
 `experiments.cot_sft_pilot` 可直接读取新 release 做 direct/concise 配对评估，
 不会重建另一套上下文。新协议的 Query 也支持 concise 输出及三类任务的 direct/CoT 配对评估；
-Query 的盲预测文本匹配与给定标签后的解释分开报告。运行时通过 `simulation.run --response-style cot` 使用相同事实生成解释，
-日志保留解释，环境只收到动作；默认 `direct`。
+Query 的盲预测语义相似度、文本匹配与给定标签后的解释分开报告。micro、sampling_comparison 和 cot_sft_pilot 共用中文 BGE 指标，失败输出在全样本均值中计零。
+运行时默认 `--response-style auto`：按各角色本地适配器训练元数据选择 direct/cot；无适配器的底座使用 direct。
+外部服务需显式指定 `--response-style`，也可用 `--customer-response-style` 和 `--seller-response-style` 分别配置。
+日志保留解释，环境只收到动作。运行时 Query 的 CoT 同时覆盖搜索、等待和结束；离线搜索数据仍只监督查询生成。
+Response 输出中的重复商品 ID 会按集合语义稳定去重，原始输出和规范化记录保留；越界 ID 等错误仍正常报错。
 CoT 请求准备按最终指令计数；Response 分批也按最终 CoT 指令探测容量，再返回共享的普通消息供实际请求装饰，避免重复插入 CoT 指令。
 Response 分批共用一次事实投影和历史准备，候选对比按批次计算。
 已冻结的 release 直接复用保存的请求，不随当前提示词修改而重构。

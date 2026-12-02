@@ -16,6 +16,17 @@ def adapter_training_identity(directory, expected_role):
     return identity
 
 
+
+def training_response_style(identity):
+    """Resolve the output contract from the current training identity."""
+    declared = identity.get("response_style")
+    if declared is not None:
+        require(declared in ("direct", "cot"), "Invalid adapter response style")
+        return declared
+    supervision = identity.get("supervision") or {}
+    return "cot" if supervision.get("objective") in ("cot", "cot_required") else "direct"
+
+
 def attach_adapter(model, directory, *, expected_role=None, name="default", checkpoint=None):
     """Mount a verified local adapter for offline evaluation or routed Episode inference."""
     import torch

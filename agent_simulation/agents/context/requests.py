@@ -79,7 +79,10 @@ def with_rationale(request, stage):
     if stage == 'seller':
         notes.append(SELLER_EVIDENCE_NOTE)
     from agent_simulation.agents.prompts.rationale import instructions
-    result['messages'][0]['content'] = system + '\n' + ' '.join(notes) + '\nOutput\n' + instructions(stage)
+    control_actions = stage == 'query' and any(
+        'action' in schema.get('properties', {}) for schema in action.get('anyOf', [action]))
+    result['messages'][0]['content'] = system + '\n' + ' '.join(notes) + '\nOutput\n' + instructions(
+        stage, control_actions=control_actions)
     if request.get("action_mode") == "single_item":
         result["messages"][0]["content"] += " 点击与购买合计最多选择一个不同商品，两组都可为空。"
     result['rationale_protocol'] = PROTOCOL

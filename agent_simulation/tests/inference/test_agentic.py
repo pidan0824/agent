@@ -99,13 +99,31 @@ class AgenticClientTest(unittest.TestCase):
         from agent_simulation.agents.agentic import AgenticOptions, budget_message
         schema = {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}
         tools = [{"type": "function", "function": {"name": "read", "parameters": {"type": "object"}}}]
-        client = self.client({"role": "assistant", "content": "{}"})
+        client = self.client({"role": "assistant", "content": '{"query":"鞋"}'})
         for enabled in (True, False):
             client.complete({"messages": [budget_message(AgenticOptions(), available=enabled)],
                              "tools": tools, "final_schema": schema}, call_id="schema")
         self.assertNotIn("response_format", self.requests[0])
         self.assertEqual(self.requests[1]["response_format"]["json_schema"]["schema"], schema)
         self.assertEqual(self.requests[1]["tool_choice"], "none")
+
+    def test_duplicate_response_ids_are_recovered_with_raw_output_and_audit(self):
+        from agent_simulation.agents.decisions import action_output
+        schema=action_output("response",displayed_ids=[7])["final_schemas"][0]
+        raw=json.dumps(dict(clicked_item_ids=[7,7],purchased_item_ids=[]))
+        with tempfile.TemporaryDirectory() as directory:
+            path=Path(directory)/"calls.jsonl"
+            client=self.client({"role":"assistant","content":raw},log_path=path)
+            reply=client.complete({"messages":[{"role":"user","content":"choose"}],"final_schema":schema},call_id="duplicate")
+            self.assertEqual(json.loads(reply["content"])["clicked_item_ids"],[7])
+            record=json.loads(path.read_text())
+            self.assertEqual(record["raw_output"]["content"],raw)
+            self.assertEqual(record["normalizations"][0]["before"],[7,7])
+            self.assertEqual(record["normalizations"][0]["after"],[7])
+            client=self.client({"role":"assistant","content":'{"clicked_item_ids":[999,999],"purchased_item_ids":[]}'})
+            with self.assertRaises(ModelOutputError) as caught:
+                client.complete({"messages":[{"role":"user","content":"choose"}],"final_schema":schema},call_id="foreign")
+            self.assertIsInstance(caught.exception.raw_output,dict)
 
     def test_empty_and_invalid_envelopes_fail(self):
         for message, reason in [({"role": "assistant", "content": None}, "stop"),

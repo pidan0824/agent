@@ -66,6 +66,20 @@ class ComparisonMetricsTests(unittest.TestCase):
         self.assertEqual(m['change_direction_recall'],1)
         self.assertAlmostEqual(m['mean_relative_absolute_error'],.05)
 
+    def test_query_aggregation_includes_shared_semantics_and_failed_mass(self):
+        import numpy as np
+        from unittest.mock import Mock,patch
+        cases=[dict(case_id=str(i),stage="query",source_request_id=str(i),target={"query":"保温杯"}) for i in range(3)]
+        rows=[dict(case_id="0",status="ok",prediction={"query":"保温杯"}),
+              dict(case_id="1",status="ok",prediction={"query":"保温水杯"}),
+              dict(case_id="2",status="invalid",prediction=None)]
+        encoder=Mock();encoder.encode_many.return_value=[np.array([.8,.6]),np.array([1.,0.])]
+        with patch("agent_simulation.evaluation.query_metrics.bge_encoder",return_value=(encoder,"fixture")):
+            metrics,parents=aggregate(cases,rows)
+        self.assertAlmostEqual(metrics["query"]["end_to_end_semantic_similarity_mean"],.6)
+        self.assertAlmostEqual(metrics["query"]["semantic_similarity_mean_valid_only"],.9)
+        self.assertEqual([r["semantic_similarity"] for r in parents["query"]],[1.,.8,0.])
+
     def test_paired_interval_is_seeded_and_zero_has_no_clear_improvement(self):
         self.assertEqual(paired_interval([0,0,0]),dict(mean=0,low=0,high=0,parents=3))
         self.assertEqual(paired_interval([1,-1,2]),paired_interval([1,-1,2]))

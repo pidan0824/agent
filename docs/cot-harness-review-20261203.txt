@@ -1,0 +1,40 @@
+Context / harness / CoT review, 2026-12-03
+
+Implemented:
+- Runtime output style resolves per role from local adapter metadata; remote aliases require explicit direct/cot.
+- Query runtime CoT describes search, wait and exit; offline search-query supervision remains distinct.
+- Seller references explicitly distinguish target history, other same-shop items and other-shop quotes.
+- Response CoT emphasizes selected-item differences and purchase evidence; seller CoT starts from the target's latest quote.
+- Repeated Response IDs are losslessly normalized with raw output and normalization audit preserved. Other schema errors remain visible.
+- micro, sampling_comparison and cot_sft_pilot share BGE semantic Query metrics. Exact text remains supplementary.
+- Official STaR export emits DPO candidates with the common public student prompt and branch provenance.
+
+Validation:
+127 targeted tests passed, followed by 34 inference/training/pilot tests (some inference tests overlap).
+The Episode smoke test exercises both roles under automatically selected CoT format, including Query search/wait/exit.
+Two independent gpt-6.1-sol workers each generated 19 attempts for the same 10 fit scenes.
+Both versions: 1 blind success and 9 successful label-conditioned fallbacks. No action-accuracy improvement demonstrated.
+Accepted output tokens (Qwen3-32B tokenizer): before median234/max283; after median238.5/max292.
+The worker request of1024 tokens was advisory; actual API sampling settings and token caps were not controlled.
+
+Review:
+Seller's two changed-price examples correctly align target historical quotes, newer external references and price differences.
+Multi-product explanations cover the selected items and distinguish their functions or attributes.
+A purchase example cites real familiarity, but all candidates were previously clicked; familiarity alone does not settle the preference.
+Some revised explanations retain unnecessary caveats. No additional rejection filter or defensive prompt rules were added.
+The next material improvements are data coverage and held-out checkpoint selection, not a general context-budget expansion.
+Existing SFT data still lacks runtime Query wait/exit examples.
+
+DPO:
+Original44 fit scenes yield31 candidate pairs:15 Response,4 Seller,12 Query needing semantic review.
+The revised10-scene run yields9 pairs:5 Response,2 Seller,2 Query needing semantic review.
+All role files passed the native DPO data reader with the actual tokenizer.
+These are observed-action preferences, not proof that chosen prose is better.
+Do not merge overlapping before/after/original cases as independent samples.
+No held-out data was used for training export; no DPO or new SFT training was run.
+
+Server artifacts (relative to project):
+result/cot-harness-dpo-training44-20261203/
+result/cot-harness-dpo-before-20261203/
+result/cot-harness-dpo-after-20261203/review.json
+tmp/cot-harness-review-sol61-20261203/{before,after}/records.jsonl

@@ -290,6 +290,8 @@ def train(args):
                 'Initial SFT adapter base weights differ from the training model')
         if args.mode == 'dpo':
             require(source.get('mode', 'sft') == 'sft', 'DPO reference must be an SFT policy')
+    from agent_simulation.inference.local.checkpoints import training_response_style
+    identity['response_style'] = training_response_style(source if args.mode == 'dpo' else identity)
     options = {key: str(value.resolve()) if isinstance(value, Path) else value
                for key, value in vars(args).items()}
     args.output.mkdir(parents=True)

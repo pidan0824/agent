@@ -77,17 +77,28 @@ def output_schema(request):
     return alternatives[0] if len(alternatives) == 1 else {"type": "object", "anyOf": alternatives}
 
 
-def finish_reply(raw, *, finished, request):
+def finish_reply(raw, *, finished, request, call_id=None, audit=None):
     """Normalize a logged generation and preserve raw reflection drafts."""
     if not finished:
         raise ModelOutputError("Generation did not finish; refusing a truncated decision",
                                raw_output=raw, finished=False)
     if "memory_generation_method" not in request:
         try:
-            value = strict_json(raw)
+            import json
+            from agent_simulation.agents.actions import normalize_response_sets
+            value, changes = normalize_response_sets(strict_json(raw))
+            if changes:
+                if audit is not None:
+                    audit.extend(changes)
+                else:
+                    import logging
+                    logging.getLogger(__name__).warning("Model output normalization: %s",
+                        json.dumps(dict(call_id=call_id, changes=changes), ensure_ascii=False))
             schema = output_schema(request)
             if schema is not None:
                 validate_arguments(value, schema, path="output")
+            if changes:
+                raw = json.dumps(value, ensure_ascii=False)
         except (ValueError, TypeError) as error:
             raise ModelOutputError(str(error), raw_output=raw, finished=True) from error
         raw = raw.strip()
@@ -140,13 +151,7 @@ class FrameworkClient:
                                    raw_output=response.text, finished=False)
         if any(not isinstance(p, TextPart) for p in response.parts):
             raise ModelOutputError("Expected assistant JSON text", raw_output=response.text)
-        # Reflection validates the raw text with its authorized evidence at write time.
-        if schema is not None and "memory_generation_method" not in request:
-            try:
-                validate_arguments(strict_json(response.text), schema, path="output")
-            except (ValueError, TypeError) as exc:
-                raise ModelOutputError(str(exc), raw_output=response.text, finished=True) from exc
-        return {"role": "assistant", "content": response.text, "tool_calls": []}
+        return finish_reply(response.text, finished=True, request=request, call_id=call_id)
 
     def complete(self, request, *, call_id):
         return asyncio.run(self.acomplete(request, call_id=call_id))

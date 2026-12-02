@@ -7,7 +7,7 @@ import json
 
 from agent_simulation.data.common import require, sha256, canonical_digest
 from agent_simulation.evaluation.star_official import (
-    ENGINE, COMMIT, TEMPERATURE, TOP_P, RECORD_PROTOCOL, run_round, training_rows,
+    ENGINE, COMMIT, TEMPERATURE, TOP_P, RECORD_PROTOCOL, run_round, training_rows, preference_candidates,
 )
 
 
@@ -68,10 +68,12 @@ def export(args):
     cases = [c for c in cases if c["partition"] == "fit"]
     result = run_round(cases, records=read_rows(args.records), seed=manifest["seed"])
     rows = training_rows(cases, result["selected"])
+    preferences = preference_candidates(cases, result)
     with published_directory(args.output, root=ROOT) as out:
         for role in ("customer", "seller"):
             role_rows = [row for row in rows if row["role"] == role]
             write_rows(out / f"{role}-sft.jsonl", role_rows)
+            write_rows(out / f"{role}-dpo-candidates.jsonl", [r for r in preferences if r["role"] == role])
             for mode in ("blind", "answer_conditioned"):
                 write_rows(out / f"{role}-sft_{mode}.jsonl", [r for r in role_rows if r["generation_mode"] == mode])
         write_rows(out / "decisions.jsonl", result["decisions"])
@@ -79,6 +81,8 @@ def export(args):
                       records_sha256=sha256(args.records), attempts=len(result["records"]), accepted=len(rows),
                       groups=dict(Counter(r["role"] + ":" + r["generation_mode"] for r in rows)),
                       accuracy=result["accuracy"], response_metrics=result["response_metrics"],
+                      dpo_candidates=len(preferences),
+                      preference_groups=dict(Counter(r["stage"] + ":" + r["preference_status"] for r in preferences)),
                       record_protocol=RECORD_PROTOCOL,
                       generators=list({json.dumps(r["generation"], sort_keys=True): r["generation"] for r in result["records"]}.values()),
                       training_steps=0,

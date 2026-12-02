@@ -68,6 +68,22 @@ class OfficialSTaRTests(unittest.TestCase):
         self.assertEqual(len(resumed_calls), 1)
         self.assertEqual(len(resumed["selected"]), 2)
 
+    def test_fallback_preferences_share_public_prompt_and_exclude_heldout(self):
+        from agent_simulation.evaluation.star_official import preference_candidates
+        c=case("query-pair");answers=iter([{"query":"包"},c["target"]])
+        result=run_round([c],lambda *a:(reply(next(answers)),None))
+        pair,=preference_candidates([c],result)
+        self.assertEqual(pair["prompt"],c["student_request"]["messages"])
+        self.assertEqual(len(pair["chosen"]),1);self.assertEqual(len(pair["rejected"]),1)
+        self.assertEqual(pair["preference_status"],"semantic_review_needed")
+        self.assertNotIn("观测动作为",json.dumps(pair["prompt"],ensure_ascii=False))
+        self.assertNotEqual(pair["chosen_trajectory_id"],pair["rejected_trajectory_id"])
+        good=run_round([c],lambda *a:(reply(c["target"]),None))
+        self.assertEqual(preference_candidates([c],good),[])
+        c["partition"]="dev"
+        with self.assertRaisesRegex(ValueError,"fit training"):
+            preference_candidates([c],result)
+
     def test_keep_price_seller_participates_and_invalid_output_falls_back(self):
         seller = case("keep-price", "seller", "seller")
         # The official scheduler must not inspect a project-specific price-change rule.
