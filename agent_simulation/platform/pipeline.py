@@ -146,8 +146,8 @@ def load_pipeline(manifest_path, *, rerank=None, reranker_id="identity"):
         kwargs["version"] = "v1" if model_name == "DCNv1" else "v2"
     with torch.device("meta"):
         model = getattr(models, names[model_name])(**kwargs)
-    checkpoint = torch.load(paths["ranking_checkpoint"], map_location="cpu", weights_only=True)
-    model.load_state_dict(checkpoint["model_state_dict"], strict=True, assign=True)
+    from agent_simulation.platform.ranking.checkpoints import load_checkpoint
+    load_checkpoint(model, paths["ranking_checkpoint"], assign=True)
     model.to(device).eval().requires_grad_(False)
     text_model = (
         AutoModel.from_pretrained(paths["ranking_text_encoder"], local_files_only=True)

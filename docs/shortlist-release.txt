@@ -1,0 +1,62 @@
+历史v2发布报告：当前默认已更新为 result/customer-shortlists-v4-20261202，最新实现与对照见 docs/shortlist-mix.txt。下文保留v2当时的实现和验证结果。
+
+Customer Response 冻结短列表更新（2026-12-02）
+
+服务器项目：/root/autodl-tmp/zhz/llm_simulation/ecommerce-agent-simulation
+本报告对应冻结版本：result/customer-shortlists-v2-20261202
+协议：exposure-shortlist-v2；schema：customer-joint-shortlist-scenes-v3。
+
+构造与入口
+  一个完整父请求对应一个联合动作短列表，保留全部真实点击和购买，不再按每个正例拆开。
+  使用 UserMirrorer 原有 random/content/collaborative 打分、topk 和 merge 函数，vendor 函数体未改。
+  项目适配层允许所有本次曝光负例参与，包括历史交互过的商品；不再先排除再校准补入。
+  独立商品 ID 保留，标题近似不作为删除理由。价格统一为本次曝光价，不用旧价判重。
+  候选整体随机打乱，正例可以处于最后一位；CF 分解种子绑定历史快照，冷热缓存不改变结果。
+  min_history=0。2..12 是目标长度：原始仅一个曝光保留一个，多正例超过上限时保留真实动作。
+  不在冻结阶段做质量、历史数量、上下文长度筛除。后续共享上下文按真实token预算构造，已有可配置选样仍独立执行。
+
+  experiments.star_curation prepare 的 --customer 默认指向新版，使用官方 STaR 和共享上下文。
+  experiments.shared_context.customer_cases 校验冻结 manifest/hash 后读取；新版直接用已冻结曝光价，省去逐条重复查价。
+  agent_simulation.datasets.customer_scenes 命令默认新协议、min_history=0、CPU BGE。
+  旧协议仍可显式指定；answer_conditioned/evidence_assessment/shortlist_signal_baselines 是旧基准分析，未把旧397条基准伪装成新联合动作版本。
+
+冻结数据与审计
+  从完整448个父请求重新构造，另补冷启动81个：fit46、dev12、audit23。
+  新版 fit302、dev76、audit151，共529父请求、529短列表，零构造丢弃。
+  冷启动覆盖默认取 configs/cot_selection.json 的 Query cold 归一化权重（当前15%）；也可通过 --cold-fraction 指定。
+  原时间窗口保持，新增cold属于新版本评估成员；旧发布未覆盖，不能直接把新旧指标当同一基准比较。
+  全部529个父请求动作与catalog原始label一致，分区无重叠、历史严格早于决策时点。
+  3584个候选价逐一与本次曝光核对。
+  164条含多个真实正例；341条正例列表中128条最后一位是正例，未按位置人工均衡或挑选seed。
+  518条长度2..12；4条原始曝光就只有1个；7条为保留完整动作长度13..33。
+  11条长度例外均实际经过生产共享上下文入口，标签完整，带label条件输入最多5404项目token，最大动作JSON为290 token。
+  56项相关unittest通过（短列表、新旧协议、冻结读取、共享上下文、官方STaR）。
+
+6.1sol真实预览
+  从新默认版本fit抽8条覆盖样例；默认CLI参数和实际生产读取路径均已检查。
+  gpt-6.1-sol原生子代理生成，文件桥接至原始STaR调用链；原生子代理不支持API temperature/top_p控制。
+  官方STaR提交：6ffd3c4743da6c7a7369834c434359d9f7e0ac38。
+  盲生成8条：1条精确命中；其余7条触发label条件回退，7条全部命中。共15条原始输出，最终导出8条。
+  输出格式全部有效，最终student messages与冻结盲请求完全相同，不含教师私有label提示。
+  最终输出平均235.1、最长373项目Qwen tokenizer token，预算512；不是6.1计费token数。
+  人工复核3条具体、1条基本可用、4条解释较弱。没有新增硬筛除门槛，也没有修改原始生成输出。
+  较弱项主要是无动作、宽泛冷启动，以及官方店铺查询下的具体商品选择；具体对比不等于因果证明。
+  样例支持检查构造和流程，不是总体准确率或效果提升实验。没有全量生成或训练。
+
+查看结果
+  tmp/shortlist-fix-20261202/examples.txt：8条完整中文解释、动作和人工复核。
+  tmp/shortlist-fix-20261202/quality-review.json：原始输出质量与token统计。
+  tmp/shortlist-fix-20261202/generation/：所有盲/回退请求、输出、官方records与sft.jsonl。
+  result/customer-shortlists-v2-20261202/report.json：全冻结列表统计与来源hash。
+  tmp/shortlist-fix-20261202/completion-check.json、length-cases.json、tests.log：标签、边界和测试结果。
+  tmp/shortlist-fix-20261202/freeze_publisher_used.py：本轮实际执行发布脚本的hash匹配快照。
+  当前发布脚本额外复用了已有配置校验和权重归一化，使15:35:50等价于0.15:0.35:0.5；本轮默认值不变。
+
+后续使用（在服务器项目根目录；output需是新目录）
+  ./agent_simulation/python.sh -m experiments.star_curation prepare --output tmp/YOUR_SHARED_RELEASE
+  ./agent_simulation/python.sh -m experiments.cot_selection --release tmp/YOUR_SHARED_RELEASE --config configs/cot_selection.json --output tmp/YOUR_SELECTED_RELEASE
+  然后使用现有官方STaR run/export处理选样release。
+
+要重新冻结：
+  MEMORY_BGE_DEVICE=cpu MEMORY_VECTOR_CACHE=tmp/YOUR_VECTOR_CACHE.sqlite3 OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 ./agent_simulation/python.sh -m experiments.freeze_customer_shortlists --output result/YOUR_NEW_SHORTLIST_RELEASE
+  已冻结版本不会因为修改配置而原地变化；先生成新版本，再显式 --customer result/YOUR_NEW_SHORTLIST_RELEASE。

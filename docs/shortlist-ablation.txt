@@ -1,0 +1,55 @@
+历史v3对照报告：当前默认为 result/customer-shortlists-v4-20261202，召回混合配置与最新对照见 docs/shortlist-mix.txt。下文保留v3当时结果。
+
+Customer Response v3：共享上下文、短列表与解释对照（2026-12-02）
+
+已部署范围
+服务器项目：/root/autodl-tmp/zhz/llm_simulation/ecommerce-agent-simulation
+本报告对应冻结版本：result/customer-shortlists-v3-20261202
+候选协议：query-history-shortlist-v3。旧v2保留，不覆盖历史实验。
+保持v2的529个父请求及完整原始输入、标签、分区与逐请求候选数量；fit302/dev76/audit151。
+255条短列表发生变化，保留全部正例，3584个候选出现的价格来自当前曝光。
+没有增加质量淘汰、历史门槛或类别硬过滤。4条原始单曝光、7条为保留全部正例而超长的列表继续保留。
+
+实现
+内容召回始终使用当前query，有历史时以0.75 query与0.25历史平均分组合；当前动作不作为相关性锚点。
+该权重仅属于content路，不代表最终候选比例。random/content/collaborative仍经UserMirrorer原始合并函数混合。
+增加被详细历史投影省略的近期query轨迹及完整点击/购买计数，保留原时钟与时序。
+公开candidate_view说明候选来自记录曝光的抽样视图。正常Agent与CoT使用相同冻结事实。
+Response解释提示词整体替换，分别表达商品匹配评价与本次行为；Query/Seller未改。
+
+可复现入口
+默认：./agent_simulation/python.sh -m experiments.star_curation prepare --output tmp/YOUR_NEW_SHARED_RELEASE
+重建同一成员的新版本：MEMORY_BGE_DEVICE=cpu ./agent_simulation/python.sh -m experiments.freeze_customer_shortlists --base-release result/customer-shortlists-v3-20261202 --output result/YOUR_NEW_SHORTLIST_RELEASE
+输出目录须不存在。场景/质量配额仍由configs/cot_selection.json和experiments.cot_selection独立控制，见docs/cot-selection.txt。
+
+同批样本四组对照
+目录：tmp/shortlist-ablation-20261202/final/
+A旧上下文旧提示词；B仅新提示词；C仅新上下文；D两者都改。
+相同8条，四组均提供同一个真实label，以比较解释；不是行为预测准确率实验。
+实际模型gpt-6.1-sol，通过用户指定模型的原生子代理生成；无API temperature/top_p控制。
+首轮32条完整保留comparison-round1；一次整体提示词修订后整组重生成B/D，A/C原样复用，无逐条择优。
+最终32条均格式有效、标签相同、输出在512项目token内。上下文组同时改候选与信息呈现，未分离两者效果。
+输出token均值/最大值：A169.5/232，B157.1/237，C173.9/246，D163.8/250。
+条件输入均值：A2123.6，B2068.6，C2314.4，D2259.4；新提示词同事实省55 token。
+同8条开发样本用于修订，单次生成结果，不构成独立留出或统计性提升证据。
+
+人工复核
+板鞋与小蘑菇两条使用了更相关的历史；旗舰店与包包两条表达有所收敛；枕头、拖鞋、酸奶三条原有具体联系基本保留。
+书包没有明确改善：仍出现尺寸未知、不等于本次需要等低价值限定。
+上述分类是具体性/表达复核，不代表已经解释了真实因果，尤其无动作样本仍有动作复述。
+全文对照：final/comparison.txt；原始输出及请求：final/comparison/A,B,C,D；复核：final/quality-comparison.json。
+
+四条偏弱样本的进一步诊断（建议，尚未实施）
+1912书包：原曝光136，短列表3件中1个书包、2个配饰；内容路分数增强仍不能保证最终有足够同类候选。
+3118女生板鞋：12件候选、同类购买史和查询轨迹已存在；解释仍罗列价格，未充分连接白鞋历史与具体款式差异。
+3656旗舰店：两个标题都相关，无可见历史；点击查看相关商品与确认官方身份应按动作阶段表达，缺品牌信息不是已证实的未购买原因。
+7109包包：原曝光156，短列表2件且无可见历史，query仅包包；可以比较背法、风格和价格，个性化依据有限，增加文字不能制造信息。
+建议优先检验可配置召回混合比例，以及用一两项决策相关差异组织解释，保留冷启动和无动作样本。只用决策前可见事实；不依赖更严格筛选或增加禁止清单。
+
+官方STaR与验证
+最终另做8条盲生成，1条精确命中；原始STaR回退7条，最终导出8条，学生输入不含私有label条件。
+7条回退复用同请求的独立D组条件生成，逐项核对请求相同并记录reused-conditionals.json，不宣称又进行了7次新调用。
+上游STaR commit：6ffd3c4743da6c7a7369834c434359d9f7e0ac38。
+65项相关unittest通过；11条长度例外均走实际生产上下文、完整保留标签，条件输入最大5431项目token。
+最终逐项审计：final/completion-audit.json；测试日志：tests-final.log；长度报告：length-cases.json。
+未做训练或全量CoT生成，未提升GPU负载；不能据此声称行为预测准确率提高。

@@ -1,0 +1,42 @@
+服务器工程修复与 STaR 样例复核（2026-12-02）
+
+范围：/root/autodl-tmp/zhz/llm_simulation/ecommerce-agent-simulation；另同步同一 llm_simulation 下 env.sh 的缓存路径。
+
+已完成
+1. Customer 点击/购买集合按成员比较，顺序不影响判定；重复 ID 仍由动作 schema 拒绝。Seller 报价列表也按商品 ID 对齐，价格数值仍精确比较。
+2. 新批次冻结教师条件提示词正文和目标摘要；旧 shared-context 记录按原公共消息和结构化动作条件核验，不再拿当前提示词替换历史提示词。真实旧 v3 批次恢复 8/8 导出（1 条盲生成、7 条回退）。原始历史记录未改写。
+3. 已渲染 Customer 样本在分批前经过标准 decode_input，再统一渲染；真实板鞋 3118 样本成功。历史摘要复用测试通过。
+4. 无 env.sh 的默认入口使用 vectors-bounded-v2.sqlite3，限额 2 GiB；服务器 env.sh 显式绑定旧 vectors-v2.sqlite3 与 8 GiB 限额。旧缓存 7,730,733,056 字节保留，两个入口的路径/限额匹配。
+5. 17 个确认具有 AppleDouble 文件头的元数据文件移入本轮备份，其中 10 个是 ._*.py；.gitignore 加入 ._*。上传包不携带 macOS 元数据。
+6. 扩展现有 response_metrics，分别报告点击/购买发生与否、数量准确率和 MAE/偏差、商品集合 Jaccard、集合精确匹配、完整动作精确匹配。逐样例诊断与聚合结果进入官方 STaR 报告，盲生成和条件回退分开。无效输出不获得空集合正确分。
+7. 替换原 Response 指令段落，将近期行为与当前需求、候选特点和价格联系起来，分别决定点击和购买及数量。原有行为统计提前展示，事实内容不变；不增加未行动规则、语义筛选或候选过滤。
+
+用户确认后的购买兼容口径
+购买集合必须与标签一致；点击必须包含原有点击，仅允许额外点击标签中已购买的商品。漏掉原有点击、买错/漏买、多点其他商品均不兼容。原始输出保留，不补写日志标签，也不替模型改动作。
+正式 prepare 默认 --response-match-policy purchase_compatible；可指定 exact。所选口径写入冻结 case 和 manifest；旧 case 缺省仍按 exact 重放。严格完整动作匹配始终独立报告。
+如果历史上已生成回退，但新口径直接接受盲生成，回退原记录另存 unused-cached-records，不重复入选、不混入实际执行统计。
+
+真实 6.1sol 少量样例
+沿用同八个开发场景，候选与标签保持不变。8 次盲生成，加上旧严格口径已调度的 7 次条件回退，共 15 份原始输出；每份一次生成，没有依据评测改写。随后用同一批输出重放购买兼容口径。
+上一轮盲生成：严格匹配 0/8，购买兼容 1/8。
+本轮盲生成：严格匹配 1/8，购买兼容 2/8。
+本轮 STaR：2 条盲生成直接入选，6 条条件回退入选，共 8 条；酸奶的 1 条旧严格回退保留归档、不再使用。
+点击发生与否：3/8 → 4/8；购买发生与否：6/8 → 6/8（均为原日志严格统计）。
+解释 JSON 平均 219.8 token，最大 285 token；预算 512。输入盲请求平均 2026 token，条件请求最大 2962 token。
+
+判断
+书包解释开始使用“最近10次请求7次未行动”等现有证据。酸奶购买同商品附加点击不再作为实质动作错误。板鞋仍多点、多商品交互仍漏选、枕头仍选了其他候选；拖鞋选中标签商品但仍没有购买。行为证据开始参与解释，不代表动作预测已解决。
+这八例是此前反复查看的开发样本；native 6.1sol 生成不保证可控随机种子。本轮结果不能当独立留出集或因果消融的提升结论。
+
+验证
+服务器完整 unittest：1185 项，OK，2 项跳过，约 80.5 秒。全部使用 CPU，不占用现有 GPU 训练。
+另从正式默认 CLI 重建同八例：默认 v4 短列表、购买兼容口径、完整请求、冻结条件正文、标签和候选均与本轮产物一致。
+修复了公开渲染接口接受无历史展示上下文时的字段假设，并更新三个过期测试夹具；没有删除失败测试或降低动作校验。
+
+产物（服务器项目相对路径）
+- tmp/engineering-fixes-20261202/full-final.log
+- tmp/engineering-fixes-20261202/summary.json
+- tmp/engineering-fixes-20261202/default-entry-check.json
+- tmp/engineering-fixes-20261202/generation/：原始请求、输出和严格口径记录
+- tmp/engineering-fixes-20261202/purchase-compatible/：新口径 cases、result、sft、manifest
+- tmp/engineering-fixes-20261202/changes.patch、all-original-sources.tar.gz、env.before.sh、appledouble/：改动与备份

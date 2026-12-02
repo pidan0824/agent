@@ -29,3 +29,6 @@ __pycache__/
 *.sqlite3
 
 /agent_simulation/build/
+
+# macOS AppleDouble sidecars are not source files.
+._*

@@ -11,6 +11,8 @@ from threading import Lock, Thread
 from time import monotonic
 from typing import NamedTuple
 from uuid import uuid4
+from traceback import format_exc
+from os import getpid
 
 
 class QueuedRequest(NamedTuple):
@@ -25,6 +27,7 @@ def _serve(factory, options, requests, replies, concurrency):
         backend = factory(**options)
         replies.send(backend.generator_id)
     except Exception as error:
+        error.add_note(f"Inference worker startup: pid={getpid()}\n{format_exc()}")
         replies.send(error)
         return
     while True:
@@ -53,6 +56,7 @@ def _serve(factory, options, requests, replies, concurrency):
                 for job, reply in zip(active, results):
                     replies.send((job.ticket, reply))
         except Exception as error:
+            error.add_note(f"Inference worker batch: pid={getpid()} calls={[j.call_id for j in active]}\n{format_exc()}")
             for job in active:
                 replies.send((job.ticket, error))
         if closing:
@@ -60,9 +64,11 @@ def _serve(factory, options, requests, replies, concurrency):
 
 
 class LocalInferenceService:
-    def __init__(self, factory, options, *, concurrency, timeout):
+    def __init__(self, factory, options, *, concurrency, timeout, startup_timeout=600):
         if type(concurrency) is not int or concurrency < 1 or not isfinite(timeout) or timeout <= 0:
             raise ValueError("Expected positive concurrency and a finite positive request timeout")
+        if not isfinite(startup_timeout) or startup_timeout <= 0:
+            raise ValueError("Expected a finite positive startup timeout")
         self.timeout = timeout
         self.pending = {}
         self.lock = Lock()
@@ -77,7 +83,11 @@ class LocalInferenceService:
         self.process.start()
         send.close()
         try:
-            if read not in wait([read, self.process.sentinel]):
+            ready = wait([read, self.process.sentinel], timeout=startup_timeout)
+            if not ready:
+                raise TimeoutError(f"Inference startup exceeded {startup_timeout}s: "
+                                   f"pid={self.process.pid} model={options.get('model_path', factory.__name__)}")
+            if read not in ready:
                 raise RuntimeError("Inference worker exited during startup")
             identity = read.recv()
             if isinstance(identity, Exception):

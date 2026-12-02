@@ -84,6 +84,10 @@ class OfficialTests(unittest.TestCase):
         for name, digest in spec["source_sha256"].items():
             self.assertEqual(sha256(PLATFORM / name), digest, name)
         self.assertEqual(spec["official_commit"], "88a545d6ada3a9a237e2b231b3321ddb83deb0a2")
+        self.assertEqual(spec['upstream_source_sha256']['ranking/models.py'],
+                         '508271d720125a059f071b7f786f2ccfc61980df89f69cea6145ffda03fc8856')
+        for patch in spec['local_patches']:
+            self.assertEqual(sha256(PLATFORM / patch['path']), patch['sha256'])
         self.assertEqual(models.DINModel.__module__, models.__name__)
 
     def test_dpr_uses_official_cls_inner_product_and_only_market_products(self):

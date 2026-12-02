@@ -33,11 +33,11 @@ def sample_from_request(dataset, session, r, *, history_embedder=DEFAULT_HISTORY
             user_id=base["profile"].get("user_id"),
         )
 
-    def stage_context(query):
+    def stage_context(query, products=()):
         return context(
             base["profile"], base["short_term_memory"]["search_history"],
             cutoff=base["history_cutoff_exclusive"], history_embedder=history_embedder,
-            history_query=query, prepared_history=prepared,
+            history_query=query, history_products=products, prepared_history=prepared,
             behavioral_summary=base.get("behavioral_summary"),
         )
 
@@ -67,9 +67,13 @@ def sample_from_request(dataset, session, r, *, history_embedder=DEFAULT_HISTORY
     if stage == "query":
         return query, None
     response_state = {
-        **stage_context(r["query_target"]["query"]),
+        **stage_context(r["query_target"]["query"], r["response_input"]["displayed_items"]),
         "query": r["query_target"]["query"],
         "displayed_items": r["response_input"]["displayed_items"],
+        **({"candidate_view": dict(r["response_input"]["candidate_view"])}
+           if "candidate_view" in r["response_input"] else {}),
+        **({"response_action_mode": r["response_input"]["response_action_mode"]}
+           if "response_action_mode" in r["response_input"] else {}),
     }
     response = {
         **shared,
@@ -86,7 +90,8 @@ def split_supervision(sample, tokenizer, *, max_output_tokens=0, prepared_histor
     """Intersect original labels only after computing label-blind partitions."""
     prepared = prepared_history
     if "messages" in sample:
-        visible = json.loads(sample["messages"][1]["content"])
+        from agent_simulation.agents.prompts.customer import decode_input
+        visible = decode_input(sample["messages"][1]["content"])
         prepared = {key: json.dumps(visible[key], ensure_ascii=False, separators=(",", ":"))
                     for key in ("short_term_memory", "retrieved_context") if key in visible}
     batches = response_batches(sample["input"], tokenizer,

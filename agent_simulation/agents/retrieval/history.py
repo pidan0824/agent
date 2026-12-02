@@ -152,9 +152,10 @@ def _rank(candidates, query, embedder, limit, *, owner=None, cutoff=None, simula
         freshness = freshness_factor(entry["end_inclusive"], before, entry["clock"])
         entry["match"].update(base_retrieval_score=score, freshness_factor=freshness,
                               retrieval_score=score * freshness)
-    # No item/category tier can override the fused score. Separate clocks only break ties.
+    # Response prioritizes task matches, then the shared fused score; other roles use score only.
     candidates.sort(
         key=lambda e: (
+            e["match"].get("task_match", 0),
             e["match"]["retrieval_score"],
             e["match"].get("semantic_similarity", 0),
             (
@@ -368,6 +369,7 @@ def _seller_search_text(segment, profile):
 
 
 def _rank_seller_history(history, focus_ids, embedder, limit):
+    from agent_simulation.agents.context.seller_references import usable_reference
     recent, profiles = history.recent, history.profiles
     seller_id, cutoff = history.seller_id, history.cutoff
     simulation_before = history.simulation_before
@@ -378,6 +380,7 @@ def _rank_seller_history(history, focus_ids, embedder, limit):
                + _feature_text(current[item]) for item in focal}
     categories = history.categories
     ordered_focal = sorted(focal)
+    focal_profiles = [profiles[item] for item in ordered_focal]
     related = {item: [i for i in ordered_focal if None not in categories[item]
                      and categories[item] == categories[i]] for item in recent}
     candidates = []
@@ -385,6 +388,8 @@ def _rank_seller_history(history, focus_ids, embedder, limit):
     cross_item_distances = {}
     for segment, base in history.candidates:
         item, clock, features = segment["item_id"], segment["clock"], segment["features"]
+        if item not in focal and not usable_reference(profiles[item], focal_profiles):
+            continue
         if item in focal and segment.get("recent", False):
             continue  # Target recent facts are already shown directly.
         if item in focal:
@@ -611,14 +616,27 @@ class PreparedCustomerHistory:
                 for product in event.get(field, [])
                 if (category := category_id(product, 3)) is not None}
 
-    def retrieve(self, query="", *, embedder=DEFAULT_HISTORY_ENCODER, limit=LIMIT, diagnostics=True):
+    def retrieve(self, query="", *, products=(), embedder=DEFAULT_HISTORY_ENCODER, limit=LIMIT, diagnostics=True):
         if embedder is not None and not isinstance(embedder, CachedHistoryEncoder):
             if self._encoder is None or self._encoder.embedder is not embedder:
                 self._encoder = CachedHistoryEncoder(embedder)
             embedder = self._encoder
         # Recompute current relevance, while keeping event text and exact vectors reusable.
-        candidates = [{**entry, "match": {"entity_match": int(bool(categories & self._recent_categories))}}
-                      for entry, categories in zip(self.candidates, self._categories, strict=True)]
+        from agent_simulation.agents.context.customer_evidence import event_match
+        focus_categories = {c for p in products if (c := category_id(p, 3)) is not None} if query else self._recent_categories
+        candidates = [{**entry, "match": {
+            "entity_match": int(bool(categories & focus_categories)),
+            **({"task_match": max((event_match(e, query, products) for e in entry["records"]), default=0)} if query else {}),
+        }} for entry, categories in zip(self.candidates, self._categories, strict=True)]
+        if query and products:
+            strong = [e for e in candidates if e["match"]["task_match"] >= 2]
+            if strong or embedder is None:
+                candidates = strong
+            else:
+                # With no direct match, let semantic ranking choose one same-category
+                # experience across brands, rather than dropping it before encoding.
+                candidates = [e for e in candidates if e["match"]["task_match"] >= 1]
+                limit = min(limit, 1)
         result = _rank(candidates, query or self.default_query, embedder, limit,
                        owner=self.user_id, cutoff=self.cutoff,
                        simulation_before=self.simulation_before)

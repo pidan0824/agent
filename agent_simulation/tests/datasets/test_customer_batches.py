@@ -46,7 +46,8 @@ class BatchTests(MarketFixture, unittest.TestCase):
             self.assertEqual(row['input']['short_term_memory'], state['short_term_memory'])
             self.assertEqual(row['input']['long_term_memory'], state['long_term_memory'])
             self.assertEqual(row['split'], 'test')
-            self.assertEqual(decode_input(row['messages'][1]['content']), project_customer(row['input']))
+            from agent_simulation.agents.context.customer_evidence import candidate_comparison
+            self.assertEqual(decode_input(row['messages'][1]['content']), candidate_comparison(project_customer(row['input'])))
             self.assertEqual([m['role'] for m in row['messages']], ['system', 'user', 'assistant'])
 
     def test_replaced_display_is_rejected_before_constructing_a_response_prompt(self):

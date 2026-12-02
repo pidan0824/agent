@@ -253,6 +253,7 @@ class CandidateDeduplicationTests(unittest.TestCase):
                  redirect_stdout(io.StringIO()):
                 customer_scenes.main(["--dataset", str(dataset), "--output", str(output),
                                       "--request-id", "100", "--methods", "random",
+                                      "--candidate-protocol", "legacy", "--min-history", "3",
                                       "--cot-preset", "lightweight", "--max-input-tokens", "100000"])
             self.assertEqual(lengths.call_args.kwargs,
                 {"modes": ["fixed"], "cot_preset": "lightweight", "history_token_budget": 2048})

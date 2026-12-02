@@ -3,7 +3,8 @@ from copy import deepcopy
 import json
 import unittest
 from agent_simulation.agents.context.shopping import context, project_customer
-from agent_simulation.agents.prompts.customer import decode_input, encode_input, messages, prepare_history
+from agent_simulation.agents.prompts.customer import decode_input, messages
+from agent_simulation.agents.prompts.customer_legacy import encode_input, prepare_history
 from agent_simulation.agents.prompts.customer import customer_decision_messages
 
 
@@ -117,17 +118,23 @@ class CustomerEvidenceTests(unittest.TestCase):
         tokenizer = DisplayBudgetTokenizer(64)
         compact = list(expand_record("customer", (query, response), tokenizer=tokenizer))
         self.assertEqual(len(compact), 3)
-        for row in compact:
+        from agent_simulation.environment.batching import response_batches
+        runtime_batches = response_batches(original, tokenizer)
+        for index, row in enumerate(compact):
             visible = decode_input(row["messages"][1]["content"])
             background = visible["behavioral_summary"]
-            for field in ("statistics_30d", "recent_clicked_item_ids", "recent_purchased_item_ids"):
-                self.assertEqual(background[field], original["behavioral_summary"][field])
-            for item in background["item_details"]:
-                self.assertEqual(set(item), {"item_id", "item_title", "brand_name", "category_level3_name"})
-            titles = [p["item_title"] for p in background["item_details"]]
-            self.assertEqual(titles, [None, "杯子"] if row["sample_id"].startswith("query") else ["杯子", "杯子"])
-            self.assertEqual(row["messages"][1], customer_decision_messages(
-                row["input"], response=row["sample_id"].startswith("response"))[1])
+            self.assertEqual(background["statistics_30d"], original["behavioral_summary"]["statistics_30d"])
+            if index == 0:
+                for field in ("recent_clicked_item_ids", "recent_purchased_item_ids"):
+                    self.assertEqual(background[field], original["behavioral_summary"][field])
+                self.assertEqual([p["item_title"] for p in background["item_details"]], [None, "杯子"])
+            else:
+                self.assertEqual([p["item_title"] for p in background["related_items"]], ["杯子", "杯子"])
+                self.assertEqual(sum(p["click_occurrences"] for p in background["related_items"]), 3)
+                self.assertEqual(sum(p["purchase_occurrences"] for p in background["related_items"]), 1)
+                self.assertEqual(background["other_activity"]["click_occurrences"], 0)
+            runtime = runtime_batches[index - 1][1] if index else customer_decision_messages(row["input"])
+            self.assertEqual(row["messages"][1], runtime[1])
         for field in response["target"]:
             self.assertEqual([i for row in compact[1:] for i in row["target"][field]], response["target"][field])
         self.assertEqual((query, response), before)

@@ -24,7 +24,7 @@ from agent_simulation.evaluation.star_claims import (
     leakage_hits,
 )
 from agent_simulation.agents.schemas import validate_arguments
-from experiments.star_curation import rebuild, run
+from agent_simulation.evaluation.star_curation import rebuild_case as rebuild
 
 
 def new_case(role="customer"):
@@ -179,79 +179,6 @@ class ClaimV2Tests(unittest.TestCase):
         self.assertEqual(row["messages"][-1], rows[-1]["messages"][-1])
         self.assertEqual(row["rationale_protocol"], VERSION)
 
-    def test_v2_runner_requires_actual_decoder_setting(self):
-        c = new_case()
-        manifest = {
-            "cases_sha256": "fixture",
-            "k": 1,
-            "fallback_k": 1,
-            "seed": 9,
-            "max_new_tokens": 768,
-            "context_limit": 32768,
-            "tokenizer": "fixture",
-            "capacity_blocked": [],
-            "temperature": 0.7,
-        }
-        for enabled in (False, True):
-            calls = []
-
-            def transport(request):
-                self.assertEqual(request.url.path, "/server_info")
-                return httpx.Response(
-                    200,
-                    json={
-                        "vllm_config": {
-                            "structured_outputs_config": {
-                                "backend": "xgrammar",
-                                "disable_any_whitespace": enabled,
-                            }
-                        }
-                    },
-                )
-
-            class FakeClient:
-                def __init__(self, *a, **kw):
-                    self.http = httpx.Client(
-                        base_url="http://test/v1/",
-                        transport=httpx.MockTransport(transport),
-                    )
-
-                def close(self):
-                    self.http.close()
-
-                def check_models(self):
-                    pass
-
-                def complete(self, request, *, call_id):
-                    calls.append(call_id)
-                    return new_record(c)["messages"][-1]
-
-            with tempfile.TemporaryDirectory() as tmp:
-                root = Path(tmp)
-                args = Namespace(
-                    release=root,
-                    output=root / "run",
-                    url="unused",
-                    model="fake",
-                    resume=False,
-                    timeout=1,
-                )
-                with (
-                    patch("experiments.star_curation.ROOT", root),
-                    patch(
-                        "experiments.star_curation.load_release",
-                        return_value=([c], manifest),
-                    ),
-                    patch("experiments.star_curation.load_tokenizer", return_value=object()),
-                    patch("agent_simulation.inference.agentic.AgenticClient", FakeClient),
-                ):
-                    if enabled:
-                        run(args)
-                        self.assertEqual(len(calls), 1)
-                    else:
-                        with self.assertRaisesRegex(ValueError, "disable_any_whitespace"):
-                            run(args)
-                        self.assertEqual(calls, [])
 
     def test_negative_title_keys_are_true_and_from_visible_query_terms(self):
         c = new_case()

@@ -189,14 +189,11 @@ def prepare_customer_history(state, *, recent_summary=...):
     """Freeze serialized history once for all batches of one Response decision."""
     history = {key: value for key, value in state.items()
                if key in ("short_term_memory", "retrieved_context")}
-    from agent_simulation.agents.prompts.customer import _encoded_history
     model = context_model()
-    background = state.get("behavioral_summary")
     if model is not None:
         recent = history.get("short_term_memory", {})
         summary = (model.summarize(recent.get("search_history", []), scope="Customer recent history",
-                                  compact={k: json.loads(v) for k, v in
-                                           _encoded_history({"short_term_memory": recent}, background).items()})
+                                  compact=recent)
                    if recent_summary is ... else recent_summary)
         if summary is not None:
             history["short_term_memory"] = {**recent, "search_history": [], "summary": summary}
@@ -208,12 +205,10 @@ def prepare_customer_history(state, *, recent_summary=...):
                     for evidence in memory.get("evidence_times", ()))
         if not cited:
             summary = model.summarize(older.get("segments", []), scope="Customer retrieved older history",
-                                      compact={k: json.loads(v) for k, v in _encoded_history({
-                                          "short_term_memory": {"search_history": []},
-                                          "retrieved_context": {"history": older}}, background).items()})
+                                      compact=older)
             if summary is not None:
                 history["retrieved_context"] = {**retrieved, "history": {**older, "segments": [], "summary": summary}}
-    return _encoded_history(history, background)
+    return {key: compact_json(value) for key, value in history.items()}
 
 
 def customer_messages(state, target=None, *, response=False, prepared_history=None, **kwargs):

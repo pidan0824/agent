@@ -4,6 +4,7 @@ from copy import deepcopy
 
 from agent_simulation.agents.context.shopping import project_customer
 from agent_simulation.agents.prompts.customer import messages
+from agent_simulation.agents.prompts.observed_examples import response_example_block
 from agent_simulation.agents.context import prepare_customer_history as prepare_history
 from agent_simulation.data.common import require
 from agent_simulation.inference.requests import ContextCapacityError, input_token_budget, model_policy, prompt_tokens
@@ -21,10 +22,18 @@ def response_batches(state, tokenizer, *, max_output_tokens=0, prepared_history=
     items = state["displayed_items"]
     require(len({p["item_id"] for p in items}) == len(items), "Duplicate exposure item")
     budget = input_token_budget(max_output_tokens)
-    history = prepare_history(project_customer(state)) if prepared_history is None else prepared_history
+    visible = project_customer(state)
+    history = prepare_history(visible) if prepared_history is None else prepared_history
+    products = {p["item_id"]: p for p in visible["displayed_items"]}
+    # Filter once against the full request, before trying any candidate slices.
+    examples = response_example_block(state)
 
     def render(view):
-        prompt = messages(view, response=True, prepared_history=history)
+        evidence = {**visible, "displayed_items": [products[p["item_id"]] for p in view["displayed_items"]]}
+        if "candidate_batch" in view:
+            evidence["candidate_batch"] = {"request_item_count": len(items)}
+        prompt = messages(view, response=True, prepared_history=history, prepared_evidence=evidence,
+                          prepared_examples=examples)
         return prompt, len(prompt_tokens(prompt, [], tokenizer))
 
     prompt, size = render(state)

@@ -60,3 +60,31 @@ class ResponseMetricsTests(unittest.TestCase):
         pooled = summary["response_metrics"][0]
         self.assertAlmostEqual(pooled["model"]["by_head"]["clicked_item_ids"]["micro_f1"], 2 / 3)
         self.assertEqual(pooled["always_no_action"]["by_head"]["clicked_item_ids"]["fn"], 2)
+
+    def test_occurrence_count_and_selection_are_separate(self):
+        r = response_with_baseline([row((), (9,)), row((1, 2), (1,)),
+            row((3,), (4,)), row((5, 6), (6, 5)), row(status="invalid")])["model"]
+        h = r["by_head"]["clicked_item_ids"]
+        self.assertEqual(h["occurrence_confusion_valid"], {"tp": 3, "tn": 0, "fp": 1, "fn": 0})
+        self.assertEqual(h["occurrence_accuracy_all_attempts"], 3/5)
+        self.assertEqual(h["count_exact_match_rate_all_attempts"], 2/5)
+        self.assertEqual(h["count_mae_valid"], .5)
+        self.assertEqual(h["count_bias_valid"], 0)
+        self.assertEqual(h["scene_macro_jaccard_empty_match_one"], .3)
+        self.assertEqual(h["set_exact_match_rate_all_attempts"], 1/5)
+        self.assertEqual(r["complete_action_exact_match_rate"], 1/5)
+
+    def test_purchase_compatible_allows_only_implied_extra_clicks(self):
+        from agent_simulation.evaluation.customer_request_metrics import response_diagnostics
+        rows = [row(purchase=(7,), bought=(7,), pred=(7,)),
+                row((1,), (1, 7), purchase=(7,), bought=(7,)),
+                row((1,), (7,), purchase=(7,), bought=(7,)),
+                row(purchase=(7,), bought=(7,), pred=(8,)),
+                row(purchase=(7,), bought=(), pred=(7,)), row(status="invalid")]
+        result = response_with_baseline(rows)["model"]
+        self.assertEqual(result["purchase_compatible_match"], 2)
+        self.assertEqual(result["complete_action_exact_match"], 0)
+        self.assertEqual(result["purchase_implied_extra_click_scenes"], 2)
+        detail = response_diagnostics(rows[0]["target"], rows[0]["prediction"])
+        self.assertEqual(detail["purchase_implied_extra_clicks"], [7])
+        self.assertFalse(detail["complete_action_exact_match"])

@@ -10,7 +10,6 @@ from collections import Counter
 from contextlib import closing
 from copy import deepcopy
 from dataclasses import asdict
-import hashlib
 import json
 import math
 from pathlib import Path
@@ -41,8 +40,7 @@ def encoded(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, allow_nan=False)
 
 
-def digest(value):
-    return hashlib.sha256(encoded(value).encode()).hexdigest()
+from agent_simulation.data.common import canonical_digest as digest
 
 
 class FrozenSellerSampleTools:

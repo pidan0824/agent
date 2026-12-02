@@ -1,7 +1,7 @@
 """UserMirrorer candidate construction with KuaiSearch request-level adapters.
 
-Offline, outcome-conditioned training scenes: sample distractors, insert one
-observed positive per scene, and retain no-click requests without inserting any target.
+Offline, outcome-conditioned training scenes sampled within recorded exposures.
+The joint protocol preserves the full action; legacy single-positive replay is explicit.
 No LLM inference or behavior evaluation is performed by this module.
 """
 from bisect import bisect_left
@@ -20,6 +20,7 @@ import pandas as pd
 import torch
 
 from agent_simulation.data.common import require
+from agent_simulation.datasets.customer_recall import load_recall_policy, validate_recall_policy, merge_recall
 from agent_simulation.vendor.usermirrorer import sampler as original
 
 _RNG_LOCK = RLock()
@@ -40,6 +41,12 @@ def seeded(seed):
 CANDIDATE_DEDUPLICATION = "same-shop-content-v1"
 INTERACTION_MATCHED = "interaction-matched-v1"
 LEGACY_CANDIDATES = "legacy"
+EXPOSURE_SHORTLIST = "exposure-shortlist-v2"
+QUERY_SHORTLIST = "query-history-shortlist-v3"
+MIXED_SHORTLIST = "weighted-recall-shortlist-v4"
+QUERY_PROTOCOLS = (QUERY_SHORTLIST, MIXED_SHORTLIST)
+JOINT_PROTOCOLS = (EXPOSURE_SHORTLIST, *QUERY_PROTOCOLS)
+QUERY_CONTENT_WEIGHT = 0.75
 
 _CONTENT_FIELDS = (
     "item_title", "seller_id", "seller_name", "brand_id", "brand_name",
@@ -119,11 +126,11 @@ def match_interacted_distractors(negatives, exposed_ids, prior_ids, positive_ids
 class SampledCandidateBuilder:
     def __init__(self, products, interactions, encoder, *, min_items=2, max_items=12,
                  methods=("random", "content", "collaborative"), seed=42, min_history=3, fit_cutoff=None,
-                 candidate_protocol=LEGACY_CANDIDATES, interaction_calibration=None):
+                 candidate_protocol=LEGACY_CANDIDATES, interaction_calibration=None, recall_policy=None):
         require(2 <= min_items <= max_items, "Invalid candidate length range")
         require(methods and set(methods) <= {"random", "content", "collaborative"}, "Unknown sampler method")
         require(min_history >= 0, "Negative minimum history")
-        require(candidate_protocol in (LEGACY_CANDIDATES, INTERACTION_MATCHED), "Unknown candidate protocol")
+        require(candidate_protocol in (LEGACY_CANDIDATES, INTERACTION_MATCHED, *JOINT_PROTOCOLS), "Unknown candidate protocol")
         if candidate_protocol == INTERACTION_MATCHED:
             require(isinstance(interaction_calibration, dict)
                     and interaction_calibration.get("scope") == "frozen_train_fit_full_exposures"
@@ -142,6 +149,15 @@ class SampledCandidateBuilder:
             probability = interaction_calibration.get("seen_acceptance_probability")
             require(type(probability) in (int, float) and math.isfinite(probability)
                     and 0 <= probability <= 1, "Missing valid calibrated seen acceptance probability")
+        require(recall_policy is None or candidate_protocol == MIXED_SHORTLIST,
+                "Recall mixture configuration requires v4 protocol")
+        self.recall_policy = (load_recall_policy() if recall_policy is None else validate_recall_policy(recall_policy)) if candidate_protocol == MIXED_SHORTLIST else None
+        if self.recall_policy:
+            weights = self.recall_policy["route_weights"]
+            methods = tuple(m for m in methods if weights[m] > 0)
+            require(bool(methods), "No enabled recall method")
+            total = sum(weights[m] for m in methods)
+            self.recall_policy = {"route_weights": {m: weights[m] / total if m in methods else 0. for m in weights}}
         self.candidate_protocol = candidate_protocol
         self.interaction_calibration = deepcopy(interaction_calibration)
         self.products = {p["item_id"]: deepcopy(p) for p in products}
@@ -174,22 +190,28 @@ class SampledCandidateBuilder:
         return self._vectors
 
     def build_all(self, request, *, price_observations=None):
+        if self.candidate_protocol in JOINT_PROTOCOLS:
+            return [self.build(request, price_observations=price_observations)]
         target = request["response_target"]
         positives = sorted(set(target["clicked_item_ids"]) | set(target["purchased_item_ids"]))
         return [self.build(request, target_item_id=item, price_observations=price_observations) for item in (positives or [None])]
 
     def build(self, request, *, target_item_id=None, price_observations=None):
+        joint = self.candidate_protocol in JOINT_PROTOCOLS
         context = deepcopy(request["response_input"])
         source_target = request["response_target"]
         source_positives = sorted(set(source_target["clicked_item_ids"]) | set(source_target["purchased_item_ids"]))
-        if target_item_id is None and source_positives:
+        if joint:
+            require(target_item_id is None and price_observations is None,
+                    'Joint shortlists use the full action and current exposure prices')
+        elif target_item_id is None and source_positives:
             require(len(source_positives) == 1, "Multi-positive request requires build_all or an explicit target")
             target_item_id = source_positives[0]
         require(target_item_id is None or target_item_id in source_positives, "Unknown target item")
-        positives = [] if target_item_id is None else [target_item_id]
-        target = {field: [item for item in source_target[field] if item == target_item_id]
+        positives = source_positives if joint else ([] if target_item_id is None else [target_item_id])
+        target = deepcopy(source_target) if joint else {field: [item for item in source_target[field] if item == target_item_id]
                   for field in ("clicked_item_ids", "purchased_item_ids")}
-        scene_id = f"{request['session_id']}:positive:{target_item_id}" if positives else f"{request['session_id']}:no_action"
+        scene_id = f"{request['session_id']}:shortlist" if joint else (f"{request['session_id']}:positive:{target_item_id}" if positives else f"{request['session_id']}:no_action")
         cutoff = context["history_cutoff_exclusive"]
         user = context["profile"]["user_id"]
         history = self._user_interactions.get(user, ())
@@ -210,6 +232,7 @@ class SampledCandidateBuilder:
         require(set(positives) <= set(self.products), "True action missing from candidate pool")
         # Use data time indices directly; they are not Unix timestamps.
         observed = {p["item_id"] for p in context["displayed_items"]}
+        require(len(observed)==len(context['displayed_items']), 'Duplicate recorded exposure item')
         require(set(source_positives) <= observed, "True action missing from recorded exposure")
         require(observed <= self.products.keys(), "Observed item missing from candidate pool")
         require(observed, "empty_available_item_pool")
@@ -239,6 +262,11 @@ class SampledCandidateBuilder:
         # No-click has no current positive: use prior interests, then the query.
         anchors = positives or list(dict.fromkeys(r["item_id"] for r in reversed(owned)
                                                   if r["item_id"] in mapping))[:10]
+        if self.candidate_protocol in QUERY_PROTOCOLS:
+            # The content route uses only the query and prior interests; current
+            # positives are retained later, outside relevance scoring.
+            anchors = list(dict.fromkeys(r["item_id"] for r in reversed(owned)
+                                         if r["item_id"] in mapping))[:10]
         event_rows = [{"uid": 0, "iid": mapping[item]} for item in anchors]
         if not event_rows:
             event_rows = [{"uid": 0, "iid": 0}]
@@ -250,21 +278,31 @@ class SampledCandidateBuilder:
         size = random.Random(f"{self.seed}:{scene_id}:target-size-v1").randint(self.min_items, self.max_items)
         with seeded(seed):
             rankings = []
-            sample_num = min(len(ids), max(32, self.max_items * 3))
+            route_rankings = {}
+            sample_num = len(ids) if joint else min(len(ids), max(32, self.max_items * 3))
             if "random" in self.methods:
                 scores = original.random_scoring(sf, torch.tensor([0]))
                 rankings.extend([[ids[i] for i in row] for row in original.topk_sampling(
                     torch.softmax(scores, dim=1), sample_num).tolist()])
+                route_rankings["random"] = rankings[-1]
             if "content" in self.methods:
                 vectors = self._content_vectors(ids)
                 sf.item_content_embedding = torch.tensor(np.stack([vectors[item] for item in ids]), dtype=torch.float)
-                if anchors:
+                if self.candidate_protocol in QUERY_PROTOCOLS:
+                    query = torch.tensor(self.encoder.encode_many([context["query"]], query=True)[0], dtype=torch.float)
+                    query = query / query.norm()
+                    scores = (query @ sf.item_content_embedding.T).unsqueeze(0)
+                    if anchors:
+                        history_scores = original.content_based_scoring(sf, torch.arange(len(anchors))).mean(dim=0, keepdim=True)
+                        scores = QUERY_CONTENT_WEIGHT * scores + (1 - QUERY_CONTENT_WEIGHT) * history_scores
+                elif anchors:
                     scores = original.content_based_scoring(sf, torch.arange(len(anchors)))
                 else:
                     query = torch.tensor(self.encoder.encode_many([context["query"]], query=True)[0], dtype=torch.float)
                     scores = (query @ sf.item_content_embedding.T).unsqueeze(0)
                 rankings.extend([[ids[i] for i in row] for row in original.topk_sampling(
                     torch.softmax(scores, dim=1), sample_num).tolist()])
+                route_rankings["content"] = rankings[-1]
             if "collaborative" in self.methods:
                 fit_cutoff = self.fit_cutoff if self.fit_cutoff is not None else cutoff
                 require(fit_cutoff <= cutoff, "Collaborative snapshot exceeds decision cutoff")
@@ -273,13 +311,17 @@ class SampledCandidateBuilder:
                     global_ids = sorted({r["item_id"] for r in fit})
                     global_map = {item: i for i, item in enumerate(global_ids)}
                     if fit:
-                        users = {uid: i for i, uid in enumerate(sorted({r["user_id"] for r in fit} | {user}))}
+                        users = {uid: i for i, uid in enumerate(sorted({r["user_id"] for r in fit}))}
                         shape = (max(32, len(users)), max(32, len(global_ids)))
                         indices = torch.tensor([[users[r["user_id"]] for r in fit],
                                                 [global_map[r["item_id"]] for r in fit]], dtype=torch.long)
                         matrix = torch.sparse_coo_tensor(indices, torch.ones(len(fit)), shape).coalesce()
                         rank = max(1, min(64, min(shape) // 4))
-                        cf = original.get_spectral_info(matrix, rank)[:len(global_ids)]
+                        # The shared factorization belongs to the historical snapshot,
+                        # never to whichever scene happened to populate the cache first.
+                        cf_seed = int(hashlib.sha256(f'{self.seed}:{fit_cutoff}:cf-snapshot-v2'.encode()).hexdigest()[:8],16)
+                        with seeded(cf_seed):
+                            cf = original.get_spectral_info(matrix, rank)[:len(global_ids)]
                     else:
                         cf = torch.empty((0, 0))
                     self._cf_cache[fit_cutoff] = (global_map, cf)
@@ -293,10 +335,25 @@ class SampledCandidateBuilder:
                     scores[:, positions] = user_embedding @ cf[[global_map[ids[i]] for i in positions]].T
                 rankings.extend([[ids[i] for i in row] for row in original.topk_sampling(
                     torch.softmax(scores, dim=1), sample_num).tolist()])
-            merged = original.merge_ranking_list(rankings)
-            frame = pd.DataFrame([{"user_id": user, "impression_list": merged}])
-            filtered = original.interaction_filtering(sf, frame).iloc[0].impression_list
+                route_rankings["collaborative"] = rankings[-1]
+            recall_attribution = None
+            if self.candidate_protocol == MIXED_SHORTLIST:
+                eligible = {k: [i for i in ranking if i not in source_positives] for k, ranking in route_rankings.items()}
+                size = max(size, len(positives) + int(any(eligible.values())))
+                merged, recall_attribution = merge_recall(eligible, self.recall_policy["route_weights"],
+                    count=max(0, size-len(positives)), seed=f"{self.seed}:{scene_id}:recall-mix-v1")
+            else:
+                merged = original.merge_ranking_list(rankings)
+            if joint:
+                # All recorded exposures are eligible, including previously seen
+                # negatives. No retrospective seen/unseen admission gate is needed.
+                filtered = merged
+            else:
+                frame = pd.DataFrame([{"user_id": user, "impression_list": merged}])
+                filtered = original.interaction_filtering(sf, frame).iloc[0].impression_list
             negatives = [item for item in filtered if item not in source_positives]
+            if joint:
+                size = max(size,len(positives)+int(bool(negatives)))
             # The length range is a sampling target, not a reason to lose behavior
             # supervision. Keep any nonempty shortlist, including a lone positive.
             require(bool(negatives or positives), "insufficient_distractors")
@@ -309,14 +366,27 @@ class SampledCandidateBuilder:
                     rate=self.interaction_calibration["rate"], seed=self.seed, scene_id=scene_id,
                     calibration_sha256=self.interaction_calibration.get("request_ids_sha256"),
                     acceptance_probability=self.interaction_calibration["seen_acceptance_probability"])
-            if positives:
+            if joint:
+                candidates = sorted(candidates + positives)
+                random.Random(f'{self.seed}:{scene_id}:whole-list-shuffle-v2').shuffle(candidates)
+            elif positives:
                 # Include the end slot; the upstream helper excludes it.
                 position = random.Random(f"{self.seed}:{scene_id}:target-position-v1")
                 candidates.insert(position.randrange(len(candidates) + 1), target_item_id)
         require(len(candidates) == len(set(candidates)), "Duplicate constructed candidate")
         require(set(positives) <= set(candidates), "Lost true multi-action label")
         require(candidates, "empty_constructed_list")
-        context["displayed_items"] = [deepcopy(self.products[item]) for item in candidates]
+        current = {p['item_id']:p for p in request['response_input']['displayed_items']}
+        context["displayed_items"] = [deepcopy(current[item] if joint else self.products[item]) for item in candidates]
+        if joint:
+            context['response_action_mode']='multi_item'
+            if self.candidate_protocol in QUERY_PROTOCOLS:
+                context['candidate_view'] = {'kind': 'sampled_recorded_exposures', 'source_item_count': len(observed)}
+            for p in context['displayed_items']:
+                price=p.get('price_raw')
+                valid=type(price) in (int,float) and math.isfinite(price) and price>0
+                p.update(price_raw=price if valid else None,price_status='observed' if valid else 'unknown',
+                         price_observed_time_index=cutoff if valid else None)
         for product in context["displayed_items"]:
             product.pop("first_seen_time_index", None)
         original_ids = [p["item_id"] for p in request["response_input"]["displayed_items"]]
@@ -339,6 +409,19 @@ class SampledCandidateBuilder:
             "input_sha256": hashlib.sha256(json.dumps(request["response_input"], sort_keys=True, ensure_ascii=False).encode()).hexdigest()}
         if self.candidate_protocol == INTERACTION_MATCHED:
             manifest["candidate_protocol_version"] = INTERACTION_MATCHED
+        if joint:
+            manifest.update(protocol=self.candidate_protocol,candidate_protocol_version=self.candidate_protocol,
+                target_item_id=None,excluded_positive_ids=[],positive_count=len(positives),
+                target_position_policy='whole-list-uniform-v2',
+                price_policy='Current request exposure prices for every candidate',
+                over_max_to_preserve_positives=len(candidates)>self.max_items)
+        if self.candidate_protocol == MIXED_SHORTLIST:
+            manifest['recall_mixture'] = {**deepcopy(self.recall_policy),
+                'algorithm': 'smooth-weighted-round-robin-v1', 'selected_negatives': recall_attribution}
+        if self.candidate_protocol in QUERY_PROTOCOLS:
+            manifest['content_policy'] = {'query_weight': QUERY_CONTENT_WEIGHT,
+                'history_weight': 1 - QUERY_CONTENT_WEIGHT, 'history': 'mean of up to 10 distinct prior exposed items',
+                'without_history': 'query only', 'current_action_used_for_relevance': False}
         result = deepcopy(request)
         result["response_input"] = context
         result["response_target"] = deepcopy(target)

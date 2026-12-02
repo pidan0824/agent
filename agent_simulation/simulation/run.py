@@ -49,6 +49,7 @@ def load_default_model(args):
                         prefix_cache_tokens=getattr(args, "prefix_cache_tokens", 2048),
                         prefix_cache_entries=getattr(args, "prefix_cache_entries", 4)),
         concurrency=args.max_concurrent_requests, timeout=args.request_timeout,
+        startup_timeout=getattr(args, "startup_timeout", 600),
     )
     with closing(service):
         service.tokenizer = tokenizer
@@ -291,6 +292,7 @@ def run(args, *, load_model=None):
             model,
             model.tokenizer,
             summary_models=memory,
+            response_style=getattr(args, "response_style", "direct"),
             price_batch_size=getattr(args, "seller_price_batch_size", 1),
             price_concurrency=args.max_concurrent_requests,
             agentic_model=agentic_model if getattr(args, "seller_agentic", False) else None,
@@ -301,6 +303,7 @@ def run(args, *, load_model=None):
             model,
             model.tokenizer,
             summary_models=memory,
+            response_style=getattr(args, "response_style", "direct"),
             response_concurrency=args.max_concurrent_requests,
             agentic_model=agentic_model if getattr(args, "customer_agentic", False) else None,
             agentic_options=customer_options,
@@ -394,6 +397,8 @@ def parser():
     p.add_argument("--ticks", type=int, default=3)
     p.add_argument("--fixed-horizon", action="store_true",
                    help="Continue to --ticks after all Customers exit")
+    p.add_argument("--response-style", choices=("direct", "cot"), default="direct",
+                   help="Shared facts with action-only or rationale/action output")
     p.add_argument("--max-new-tokens", type=int, default=2048)
     p.add_argument("--seller-price-batch-size", type=int, choices=range(1, 17), default=1,
                    help="Explicit targets per decision; default 1 matches single-product SFT")
@@ -403,6 +408,8 @@ def parser():
                    help="Maximum exact prefix tokens per cached KV entry; 0 disables reuse")
     p.add_argument("--prefix-cache-entries", type=int, default=4,
                    help="Maximum model-local prefix KV entries, isolated by adapter")
+    p.add_argument("--startup-timeout", type=float, default=600,
+                   help="Local inference worker initialization deadline in seconds")
     p.add_argument("--request-timeout", type=float, default=120,
                    help="Per inference request deadline in seconds, including the worker queue")
     return p

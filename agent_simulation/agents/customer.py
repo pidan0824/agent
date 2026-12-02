@@ -61,6 +61,7 @@ class CustomerAgent(BaseAgent):
                 prompt, [], stage, role="customer",
                 allow_wait=stage == "query" and "decision_time" in state,
                 displayed_ids=[p["item_id"] for p in state["displayed_items"]] if response else None,
+                response_action_mode=state.get("response_action_mode", "multi_item"),
             )
             yield request
 
@@ -389,6 +390,7 @@ class CustomerAgent(BaseAgent):
         return await run_workflow(
             messages=prompt,
             complete=lambda prompt, tools: self._complete(run, prompt, tools, stage,
-                allow_wait=allow_wait, displayed_ids=displayed_ids),
+                allow_wait=allow_wait, displayed_ids=displayed_ids,
+                response_action_mode=state.get("response_action_mode", "multi_item")),
             validate_final=validate,
         )

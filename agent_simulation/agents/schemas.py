@@ -95,11 +95,15 @@ StrictSchema = validators.extend(
 )
 
 
+class ArgumentValidationError(ValueError):
+    """A value violates a valid published schema, rather than a validator failure."""
+
+
 def validate_arguments(value, schema, path="arguments"):
     """Validate the published JSON schema using the same strict scalar rules as runtime."""
     error = next(StrictSchema(schema).iter_errors(value), None)
     if error:
-        raise ValueError(f"{path}{error.json_path[1:]}: {error.message}")
+        raise ArgumentValidationError(f"{path}{error.json_path[1:]}: {error.message}")
 
 
 ID = {"type": "integer", "minimum": 1}

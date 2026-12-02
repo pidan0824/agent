@@ -16,7 +16,30 @@ class BatchFixture:
         return [(call_id, len(jobs), os.getpid()) for call_id, _, _ in jobs]
 
 
+class BrokenStartup:
+    def __init__(self):
+        raise RuntimeError('startup failure')
+
+
+class SlowStartup:
+    def __init__(self):
+        time.sleep(30)
+
+
 class ServiceTests(unittest.TestCase):
+    def test_startup_timeout_reaps_worker(self):
+        import multiprocessing
+        before = {p.pid for p in multiprocessing.active_children()}
+        with self.assertRaisesRegex(TimeoutError, 'startup.*pid=.*model=SlowStartup'):
+            LocalInferenceService(SlowStartup, {}, concurrency=1, timeout=5, startup_timeout=.1)
+        self.assertEqual({p.pid for p in multiprocessing.active_children()}, before)
+
+    def test_worker_error_keeps_original_trace(self):
+        with self.assertRaisesRegex(RuntimeError, 'startup failure') as raised:
+            LocalInferenceService(BrokenStartup, {}, concurrency=1, timeout=5)
+        self.assertIn('Inference worker startup: pid=', raised.exception.__notes__[0])
+        self.assertIn('test_service.py', raised.exception.__notes__[0])
+
     def test_shared_worker_and_request_routing(self):
         service = LocalInferenceService(BatchFixture, {}, concurrency=2, timeout=5)
         self.addCleanup(service.close)

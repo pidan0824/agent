@@ -174,7 +174,7 @@ def bge_encoder(path, cache_path=None, cache_max_bytes=2 * 1024**3, cache_reserv
 def default_encoder():
     return bge_encoder(
         os.environ.get("MEMORY_BGE_PATH", str(PROJECT / "models/bge-small-zh-v1.5")),
-        os.environ.get("MEMORY_VECTOR_CACHE", str(PROJECT / "runs/retrieval_cache/vectors-v2.sqlite3")),
+        os.environ.get("MEMORY_VECTOR_CACHE", str(PROJECT / "runs/retrieval_cache/vectors-bounded-v2.sqlite3")),
         int(float(os.environ.get("MEMORY_VECTOR_CACHE_GIB", "2")) * 1024**3),
         int(float(os.environ.get("MEMORY_VECTOR_RESERVE_GIB", "8")) * 1024**3),
         device=os.environ.get("MEMORY_BGE_DEVICE", "auto"),

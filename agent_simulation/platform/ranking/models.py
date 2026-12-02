@@ -1,3 +1,4 @@
+from agent_simulation.platform.ranking.checkpoints import CheckpointLoading
 from torch.utils.data import DataLoader
 import os
 import numpy as np
@@ -71,7 +72,7 @@ class LocalActivationUnit(nn.Module):
         w = w.view(B, L, 1)    # [B, L, 1]
         return w
         
-class DINModel(nn.Module):
+class DINModel(CheckpointLoading, nn.Module):
     def __init__(
         self,
         config,
@@ -219,19 +220,6 @@ class DINModel(nn.Module):
         predictions = self(query_features, user_features, item_features)
         return torch.nn.BCEWithLogitsLoss()(predictions, labels)
         
-    def load_model(self, model_path):
-        """Load model parameters from specified path
-        
-        Args:
-            model_path (str): Path to model parameter file
-        """            
-        try:
-            state_dict = torch.load(model_path, map_location='cpu')
-            self.load_state_dict(state_dict, strict=False)
-            print(f"Successfully loaded model parameters from {model_path}")
-        except Exception as e:
-            print(f"Error loading model parameters: {str(e)}")
-            print('Reinitializing model parameters')
 
 
 class CrossNetwork(nn.Module):
@@ -296,7 +284,7 @@ class CrossNetwork(nn.Module):
 
 
         
-class DCNModel(nn.Module):
+class DCNModel(CheckpointLoading, nn.Module):
     def __init__(
         self,
         config,
@@ -436,25 +424,12 @@ class DCNModel(nn.Module):
         predictions = self(query_features, user_features, item_features)
         return torch.nn.BCEWithLogitsLoss()(predictions, labels)
         
-    def load_model(self, model_path):
-        """Load model parameters from specified path
-        
-        Args:
-            model_path (str): Path to model parameter file
-        """            
-        try:
-            state_dict = torch.load(model_path, map_location='cpu')
-            self.load_state_dict(state_dict, strict=False)
-            print(f"Successfully loaded model parameters from {model_path}")
-        except Exception as e:
-            print(f"Error loading model parameters: {str(e)}")
-            print('Reinitializing model parameters')
 
 
 
 
         
-class DNNModel(nn.Module):
+class DNNModel(CheckpointLoading, nn.Module):
     def __init__(
         self,
         config,
@@ -589,23 +564,10 @@ class DNNModel(nn.Module):
         predictions = self(query_features, user_features, item_features)
         return torch.nn.BCEWithLogitsLoss()(predictions, labels)
         
-    def load_model(self, model_path):
-        """Load model parameters from specified path
-        
-        Args:
-            model_path (str): Path to model parameter file
-        """            
-        try:
-            state_dict = torch.load(model_path, map_location='cpu')
-            self.load_state_dict(state_dict, strict=False)
-            print(f"Successfully loaded model parameters from {model_path}")
-        except Exception as e:
-            print(f"Error loading model parameters: {str(e)}")
-            print('Reinitializing model parameters')
 
 
 
-class WideDeepModel(nn.Module):
+class WideDeepModel(CheckpointLoading, nn.Module):
     def __init__(
         self,
         config,
@@ -779,11 +741,3 @@ class WideDeepModel(nn.Module):
         predictions = self(query_features, user_features, item_features)
         return torch.nn.BCEWithLogitsLoss()(predictions, labels)
         
-    def load_model(self, model_path):
-        try:
-            state_dict = torch.load(model_path, map_location='cpu')
-            self.load_state_dict(state_dict, strict=False)
-            print(f"Successfully loaded model parameters from {model_path}")
-        except Exception as e:
-            print(f"Error loading model parameters: {str(e)}")
-            print('Reinitializing model parameters')

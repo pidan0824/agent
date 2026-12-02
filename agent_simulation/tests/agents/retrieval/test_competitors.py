@@ -355,7 +355,7 @@ class ModelCompetitorTests(unittest.TestCase):
         selected, _ = ContextModel("fixture", client=client).competitors(focal, [other_kit, single])
         self.assertEqual(selected, [other_kit])
 
-    def test_market_analysis_keeps_all_views_without_competitors_or_model(self):
+    def test_market_scope_keeps_raw_statistics_without_derived_price_advice(self):
         from agent_simulation.agents.context.market import load_market_context
         from agent_simulation.agents.context.pricing_evidence import project_seller
         from agent_simulation.tests.agents.test_seller_evidence import state
@@ -370,14 +370,15 @@ class ModelCompetitorTests(unittest.TestCase):
                     "price_raw": {"median": 30, "p25": 20, "p75": 50, "max": 70}}
         with patch("agent_simulation.agents.context.market.shop_period", return_value={"end_exclusive": cutoff}), \
              patch("agent_simulation.agents.context.market.iter_decision_positions", return_value=[(1, position)]), \
-             patch("agent_simulation.agents.context.market.competitor_examples", return_value={"products": []}):
+             patch("agent_simulation.agents.context.market.competitor_examples", return_value={"products": []}), \
+             patch("agent_simulation.agents.context.shop_activity.shop_activity", return_value={1: {}}):
             load_market_context(ctx, None, history_embedder=None)
         view, _ = project_seller(ctx, include_audit=False)
         market = view["external_reference"][0]
         self.assertEqual(market["competitors"], [])
-        self.assertEqual(set(market["market_analysis"]["market_overview"]), {
-            "middle_and_upper_end", "brand_and_category", "quote_coverage", "shop_offer_concentration"})
-        self.assertIn("above", market["market_analysis"]["price_position"])
+        self.assertNotIn("market_analysis", market)
+        self.assertIn("specifications may differ", market["comparison_scope"])
+        self.assertEqual(market["observed_market"]["p75_price"], 50)
         self.assertEqual(market["observed_market"]["known_products"], 8)
 
     def test_empty_candidates_do_not_claim_model_summary(self):

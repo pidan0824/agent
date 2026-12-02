@@ -35,15 +35,19 @@ def request():
 class SharedCustomerHistoryTests(unittest.TestCase):
     def test_response_batches_share_formatting_but_not_mutable_input_or_labels(self):
         from agent_simulation.datasets.samples.customer import split_supervision
-        from agent_simulation.agents.prompts.customer import factor_history, messages
+        from agent_simulation.agents.prompts.customer import messages
+        from agent_simulation.agents.context import prepare_customer_history
         from agent_simulation.tests.fixtures import DisplayBudgetTokenizer
         source = request()
         source['response_input']['displayed_items'] = [
             {'item_id': i, 'item_title': '保温杯'} for i in range(101, 230)]
         _, response = sample_from_request('fixture', 50, source, history_embedder=Encoder(), render=False)
-        with patch('agent_simulation.agents.prompts.customer.factor_history', wraps=factor_history) as factor:
+        from agent_simulation.agents.context.shopping import project_customer
+        with patch('agent_simulation.environment.batching.prepare_history', wraps=prepare_customer_history) as prepare, \
+             patch('agent_simulation.environment.batching.project_customer', wraps=project_customer) as project:
             batches = split_supervision(response, DisplayBudgetTokenizer(64))
-        self.assertEqual(factor.call_count, 1)
+        self.assertEqual(prepare.call_count, 1)
+        self.assertEqual(project.call_count, 1)
         for batch in batches:
             self.assertEqual(batch['messages'], messages(batch['input'], batch['target'], response=True))
             self.assertEqual(batch['batching']['request_weight'], 1 / len(batches))
@@ -118,9 +122,9 @@ class SharedCustomerHistoryTests(unittest.TestCase):
         self.assertEqual(prepare.call_count,1)
         self.assertEqual(render.call_count,30)
         self.assertEqual(len(encoder.documents),30)
-        self.assertEqual(len(encoder.queries),2)
+        self.assertEqual(len(encoder.queries),1)
         self.assertNotIn('保温杯',encoder.queries[0])
-        self.assertEqual(encoder.queries[1],'保温杯')
+        self.assertEqual(response['input']['retrieved_context']['history']['segments'], [])
         for stage,index in [('query',0),('response',1)]:
             standalone=sample_from_request('fixture',50,source,stage=stage,history_embedder=Encoder())
             self.assertEqual(standalone[index],(query,response)[index])
@@ -128,7 +132,7 @@ class SharedCustomerHistoryTests(unittest.TestCase):
     def test_deferred_rendering_only_builds_the_final_query_and_response_messages(self):
         from agent_simulation.datasets.samples.customer import split_supervision
         from agent_simulation.datasets.labels import expand_record
-        from agent_simulation.agents.prompts.customer import encode_input
+        from agent_simulation.agents.prompts.customer import pack
         from agent_simulation.tests.fixtures import TokenizerFixture
         source = request()
         source['response_input']['displayed_items'] = [
@@ -136,7 +140,7 @@ class SharedCustomerHistoryTests(unittest.TestCase):
         eager_query, eager_response = sample_from_request('fixture',50,source,history_embedder=Encoder())
         tokenizer = TokenizerFixture()
         expected = split_supervision(eager_response, tokenizer)
-        with patch('agent_simulation.agents.prompts.customer.encode_input', wraps=encode_input) as render:
+        with patch('agent_simulation.agents.prompts.customer.pack', wraps=pack) as render:
             query,response = sample_from_request('fixture',50,source,history_embedder=Encoder(),render=False)
             self.assertNotIn('messages',query)
             self.assertNotIn('messages',response)
@@ -174,7 +178,7 @@ if __name__=='__main__':unittest.main()
 
 class ContextSummaryTests(unittest.TestCase):
 
-    def test_joint_expansion_summarizes_identical_recent_history_once(self):
+    def test_joint_expansion_summarizes_each_stage_once_and_shares_response_batches(self):
         from agent_simulation.datasets.labels import expand_record
         from agent_simulation.agents.prompts.customer import decode_input
         from agent_simulation.tests.fixtures import DisplayBudgetTokenizer
@@ -193,12 +197,13 @@ class ContextSummaryTests(unittest.TestCase):
         model = Summaries()
         with patch("agent_simulation.agents.context.context_model", return_value=model):
             samples = list(expand_record("customer", record, tokenizer=DisplayBudgetTokenizer(64)))
-        self.assertEqual(model.scopes.count("Customer recent history"), 1)
+        self.assertEqual(model.scopes.count("Customer recent history"), 2)
         self.assertEqual(model.scopes.count("Customer retrieved older history"), 2)
         self.assertEqual(record, before)
         self.assertGreater(len(samples), 2)
         recent = [decode_input(sample["messages"][1]["content"])["short_term_memory"] for sample in samples]
-        self.assertTrue(all(value == recent[0] for value in recent))
+        self.assertTrue(all(value == recent[1] for value in recent[1:]))
+        self.assertNotEqual(recent[0], recent[1])
         self.assertEqual(sum(sample.get("batching", {}).get("request_weight", 0) for sample in samples), 1.)
 
     def model(self, reply, threshold=16):
@@ -224,7 +229,8 @@ class ContextSummaryTests(unittest.TestCase):
 
     def test_compact_history_avoids_a_model_call_and_preserves_every_event(self):
         import json
-        from agent_simulation.agents.prompts.customer import messages, decode_input, _encoded_history
+        from agent_simulation.agents.prompts.customer import messages, decode_input
+        from agent_simulation.agents.prompts.customer_legacy import _encoded_history
         product = {"item_id": 9, "item_title": "保温杯" * 100, "brand_name": "品牌", "price_raw": 100}
         events = [{"time_index": i, "query": "杯子", "clicked_items": [deepcopy(product)],
                    "purchased_items": []} for i in range(20)]
@@ -248,7 +254,8 @@ class ContextSummaryTests(unittest.TestCase):
 
     def test_background_title_sharing_avoids_unnecessary_summary(self):
         import json
-        from agent_simulation.agents.prompts.customer import messages, decode_input, _encoded_history
+        from agent_simulation.agents.prompts.customer import messages, decode_input
+        from agent_simulation.agents.prompts.customer_legacy import _encoded_history
         from agent_simulation.agents.prompts.context_format import compact_json
         products = [{"item_id": i, "item_title": str(i) + "杯子详情" * 100, "price_raw": 100}
                     for i in range(10)]
@@ -269,13 +276,13 @@ class ContextSummaryTests(unittest.TestCase):
         self.assertEqual(client.requests, [])
         self.assertEqual(visible["short_term_memory"], state["short_term_memory"])
 
-    def test_title_sharing_keeps_old_titles_prices_and_background_sequences(self):
+    def test_inline_history_keeps_old_titles_prices_and_background_sequences(self):
         from agent_simulation.agents.prompts.customer import messages, decode_input
         title = "同一商品的完整商品描述" * 20
         background = {"observed_time_index": 10, "recent_clicked_item_ids": [9, 9],
                       "recent_purchased_item_ids": [9], "statistics_30d": {"orders": 1},
                       "item_details": [{"item_id": 9, "item_title": title, "brand_name": "新品牌"}]}
-        state = {"profile": {"user_id": 1}, "behavioral_summary": background,
+        state = {"profile": {"user_id": 1}, "query": "杯子", "behavioral_summary": background,
                  "short_term_memory": {"search_history": [
                      {"time_index": i, "query": "杯子", "clicked_items": [
                          {"item_id": 9, "item_title": title, "brand_name": "旧品牌", "price_raw": i}],
@@ -288,8 +295,13 @@ class ContextSummaryTests(unittest.TestCase):
         before = deepcopy(state)
         with patch("agent_simulation.agents.context.context_model", return_value=None):
             result = messages(state, response=True)
-        self.assertIn('"title_ref"', result[1]["content"])
-        self.assertEqual(decode_input(result[1]["content"]), {**before, "profile": {}})
+        self.assertNotIn('"title_ref"', result[1]["content"])
+        visible = decode_input(result[1]["content"])
+        self.assertEqual(visible["short_term_memory"]["search_history"], before["short_term_memory"]["search_history"])
+        item = visible["behavioral_summary"]["related_items"][0]
+        self.assertEqual(item["item_title"], title)
+        self.assertEqual((item["click_occurrences"], item["purchase_occurrences"]), (2, 1))
+        self.assertEqual(visible["displayed_items"], before["displayed_items"])
         self.assertEqual(state, before)
 
     def test_short_history_skips_generation_and_preserves_prompt(self):
@@ -318,13 +330,14 @@ class ContextSummaryTests(unittest.TestCase):
         with patch('agent_simulation.agents.context.context_model', return_value=model):
             batches = split_supervision(sample, DisplayBudgetTokenizer(64))
         self.assertGreater(len(batches), 1)
-        self.assertEqual(len(client.requests), 2)
+        self.assertEqual(len(client.requests), 1)
         self.assertEqual(sample, before)
         self.assertNotIn('response_target', client.requests[0]['messages'][1]['content'])
         self.assertEqual([i for batch in batches for i in batch['target']['purchased_item_ids']], [229])
         for batch in batches:
             view = decode_input(batch['messages'][1]['content'])
-            self.assertEqual(view['behavioral_summary'], before['input']['behavioral_summary'])
+            self.assertEqual(view['behavioral_summary']['statistics_30d'], {'orders': 7})
+            self.assertEqual(view['behavioral_summary']['other_activity']['purchase_occurrences'], 1)
             self.assertEqual(view['short_term_memory']['summary']['source'], 'model_summary')
 
     def test_rendered_response_reuses_summary_when_partitioned(self):
@@ -336,7 +349,7 @@ class ContextSummaryTests(unittest.TestCase):
         with patch('agent_simulation.agents.context.context_model', return_value=model):
             _, sample = sample_from_request('fixture', 50, source, stage='response', history_embedder=None)
             split_supervision(sample, DisplayBudgetTokenizer(64))
-        self.assertEqual(len(client.requests), 2)
+        self.assertEqual(len(client.requests), 1)
 
     def test_seller_summary_keeps_original_business_statistics_and_source(self):
         from agent_simulation.tests.seller_context_fixture import seller_state
@@ -396,7 +409,12 @@ class ContextSummaryTests(unittest.TestCase):
         seller["product_details"].append({"item_id": 2, "item_title": "Other shop product",
                                            "brand_name": "Example", "category_level3_name": "Cups"})
         second = {**first, "records": [dict(first["records"][0], index=2)]}
-        seller["retrieved_context"]["history"]["segments"] = [first, second]
+        # Same item/clock segments share one evidence reference. A separate
+        # uncited item still exercises the summary path.
+        third = {**first, "item_id": 3}
+        seller["product_details"].append({"item_id": 3, "item_title": "Uncited cup",
+            "brand_name": "Example", "category_level3_name": "Cups"})
+        seller["retrieved_context"]["history"]["segments"] = [first, second, third]
         m = memory(step=2)
         m["evidence_times"][0]["same_observations_in_retrieved_history"] = [
             {"segment_number": 2, "record_number": 1}]
@@ -406,8 +424,8 @@ class ContextSummaryTests(unittest.TestCase):
             s = seller_decode(seller_decision_messages(seller)[1]["content"])
         self.assertTrue(c["retrieved_context"]["history"]["segments"][0]["records"])
         self.assertEqual(c["long_term_memory"][0]["evidence_times"], [citation])
-        self.assertEqual([r["evidence_ref"] for r in s["history"]["similar_evidence"]], ["H2"])
-        self.assertEqual(s["history"]["long_term_memory"][0]["supporting_evidence_refs"], ["H2"])
+        self.assertEqual([r["evidence_ref"] for r in s["history"]["similar_evidence"]], ["H1"])
+        self.assertEqual(s["history"]["long_term_memory"][0]["supporting_evidence_refs"], ["H1"])
         self.assertIn("summary", s["history"])
         self.assertEqual(s["history"]["similar_evidence"][0]["product"]["item_title"], "Other shop product")
 

@@ -1,0 +1,33 @@
+当前 STaR 数据契约与入口（2026-12-02）
+
+当前入口：./agent_simulation/python.sh -m experiments.star_curation prepare|run|export
+仅接当前共享上下文 release 和 official-star-record-v2 记录。
+旧生成记录直接报错，不提供兼容或迁移路径；原文件不删除。
+当前格式的同次运行仍可 --resume，完整冻结请求仍可在后续提示词修改后重放。
+
+本次修复
+- 去重 label_key 使用 canonical_action，商品集合相同但数组顺序不同只计一条，不再误报标签冲突。
+- task_id 包含冻结请求和生成来源；trajectory_id 包含实际学生输入、输出。
+- generation 保存后端、模型、tokenizer、采样参数、输出预算及 run_id；导出摘要与 SFT 行携带来源。
+- 无额外语义评分、引用数或解释质量筛选；购买兼容策略与严格动作指标保持原样。
+- 官方 CLI 删除 project-legacy / 旧 rationale-protocol / 多次尝试参数，固定每例一次盲生成、失败一次条件生成。
+
+默认数据
+Customer：result/customer-shortlists-v4-20261202
+Seller 候选池：result/seller-candidates-v2（当前 1,050 条，保持420/上涨315/下降315）
+Seller 评估标签：result/seller-evaluation-v1/cases.jsonl（原 dev 64、audit 128，标签与划分保留）
+当前训练候选与评估标签无重合；构造上下文时独立保留评估划分。
+Seller 读取候选池 manifest.json 和 selected.parquet，不从旧 JSONL 清单取训练候选。
+数据、模型及运行结果留在服务器，不进入 Git。
+
+使用示例（项目根目录，输出目录应不存在）
+./agent_simulation/python.sh -m agent_simulation.datasets.seller_selection --config configs/cot_selection.json --output result/YOUR_NEW_SELLER_POOL
+./agent_simulation/python.sh -m experiments.star_curation prepare --seller-pool result/YOUR_NEW_SELLER_POOL --output tmp/YOUR_NEW_SHARED_RELEASE
+./agent_simulation/python.sh -m experiments.cot_selection --release tmp/YOUR_NEW_SHARED_RELEASE --config configs/cot_selection.json --output tmp/YOUR_NEW_SELECTED_RELEASE
+./agent_simulation/python.sh -m experiments.star_curation run --release tmp/YOUR_NEW_SELECTED_RELEASE --output tmp/YOUR_NEW_RUN --url SERVICE_URL --model MODEL_NAME
+./agent_simulation/python.sh -m experiments.star_curation export --release tmp/YOUR_NEW_SELECTED_RELEASE --records tmp/YOUR_NEW_RUN/records.jsonl --output result/YOUR_NEW_SFT
+
+单次生成完整上下文、原始输出及来源都保存在 records.jsonl；run.json 记录本轮配置。
+注入式开发测试默认标明 backend=injected、model=null；实际生成端应传入明确 generation 元数据，不能将其视为已核验的 API 模型。
+
+验证：相关93项回归通过；全套首次运行1164项，5个测试类因默认临时盘不足6GiB未启动，2项跳过。将TMPDIR设为项目内目录后，仅重跑受影响测试类32项并全部通过。合计1196项、2项跳过。新默认池真实Seller样本已贯通候选读取、上下文构造、目标核对与冻结。

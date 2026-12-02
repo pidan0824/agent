@@ -71,3 +71,40 @@ def price_schema(item_ids=None, *, allow_unknown=False):
     if allow_unknown:
         fields["price_raw"] = {"anyOf": [fields["price_raw"], {"type": "null"}]}
     return schema
+
+
+def single_item_actions(ids):
+    actions = [{"clicked_item_ids": [], "purchased_item_ids": []}]
+    for item in ids:
+        for click, purchase in ((True, False), (False, True), (True, True)):
+            actions.append({"clicked_item_ids": [item] if click else [],
+                            "purchased_item_ids": [item] if purchase else []})
+    return actions
+
+
+def single_item_schema(ids, *, compact=False):
+    actions = single_item_actions(ids)
+    # Compact prompt notation; keep the existing decoder/validator contract by default.
+    return {"enum": actions} if compact else {"anyOf": [{"const": action} for action in actions]}
+
+
+def canonical_action(action):
+    """Normalize ordering only; callers still validate the action schema first."""
+    if set(action) == {"clicked_item_ids", "purchased_item_ids"}:
+        return {key: sorted(ids) for key, ids in action.items()}
+    if set(action) == {"prices"}:
+        return {"prices": sorted(action["prices"], key=lambda row: row["item_id"])}
+    return action
+
+
+def actions_equal(left, right):
+    return canonical_action(left) == canonical_action(right)
+
+
+def purchase_compatible_response(prediction, target):
+    """Allow only added clicks on correctly purchased items; preserve all labels."""
+    clicks = set(prediction["clicked_item_ids"])
+    observed_clicks = set(target["clicked_item_ids"])
+    purchases = set(target["purchased_item_ids"])
+    return (set(prediction["purchased_item_ids"]) == purchases and
+            observed_clicks <= clicks <= observed_clicks | purchases)

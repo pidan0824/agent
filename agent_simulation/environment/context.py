@@ -257,6 +257,7 @@ class AgentContextBuilder:
             limit=state["customer_history_limit"],
             cutoff=self.runtime.data.cutoff,
             history_query=pending["query"] if response else "",
+            history_products=pending["displayed_items"] if response else (),
             history_embedder=self._history_encoder(),
             behavioral_summary=summary,
             simulation_before=state["simulation_step"] + 1,

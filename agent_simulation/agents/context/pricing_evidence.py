@@ -4,8 +4,8 @@ from copy import deepcopy
 from agent_simulation.data.common import require
 from agent_simulation.data.market.statistics import COUNTS
 
-SCHEMA = "seller-decision-evidence-v5"
-EVIDENCE_SCHEMAS = frozenset((SCHEMA,))
+SCHEMA = "seller-decision-evidence-v7"
+EVIDENCE_SCHEMAS = frozenset((SCHEMA, "seller-decision-evidence-v6", "seller-decision-evidence-v5"))
 
 
 
@@ -142,6 +142,8 @@ def project_seller(state, *, include_audit=True):
             register(f'A{item}','active',['simulation_state','active_prices',str(item)],quote_provenance=active)
         if 'new_feedback' in p:
             own['since_previous_decision']={'source':'settled',**{k:p['new_feedback'][k] for k in COUNTS}}
+        if "same_shop_activity" in p:
+            own["same_shop_activity"] = deepcopy(p["same_shop_activity"])
         current.append(own)
         for field,source in [('observed_price_history','observed'),('settled_price_history','settled')]:
             h=p.get(field)
@@ -168,7 +170,8 @@ def project_seller(state, *, include_audit=True):
                        'clock':h['clock'],'policy':'incremental_observed_price_history_v1'})
         m=p.get('market_position')
         if m is None:continue
-        entry={'item_id':item}
+        entry={'item_id':item, 'comparison_scope': 'Other shops in the same three-level category; specifications may differ.',
+               'category_ids': deepcopy(m.get('category_ids'))}
         if m.get('status'):entry['status']=m['status']
         if 'recent' in m:
             require(m['window']['end_exclusive']==cutoff,'Market cutoff mismatch')
@@ -182,12 +185,11 @@ def project_seller(state, *, include_audit=True):
                 expected=logical if basis['clock']=='simulation_logical_time' else sim_end-1
                 require(basis['as_of']==expected,'Stale/future simulation market')
             entry['simulation_market']={'source':'public_simulation',**deepcopy(m['simulation'])}
-        if 'analysis' in m:
-            entry['market_analysis'] = deepcopy(m['analysis'])
-        if 'analysis' in m.get('competitor_examples', {}):
-            entry['competitor_analysis'] = deepcopy(m['competitor_examples']['analysis'])
         entry['competitors']=[]
-        for c in m.get('competitor_examples',{}).get('products',[]):
+        peers = m.get('competitor_examples', {}).get('products', [])
+        entry['example_coverage'] = {'available': len(peers), 'shown': min(5, len(peers)),
+                                     'scope': 'First five ranked public references; category statistics cover the full stated pool.'}
+        for c in peers[:5]:
             require(c['seller_id']!=seller and c['reference_price_time_index']<cutoff,'Foreign/future public quote')
             card={k:deepcopy(v) for k,v in c.items() if k not in ('purchase_records','simulation_price')}
             card['source']='public_observed'
@@ -201,19 +203,24 @@ def project_seller(state, *, include_audit=True):
                 require(sp['as_of']==expected,'Stale/future active public price')
                 card['active_quote']={'source':'public_simulation',**deepcopy(sp)}
             entry['competitors'].append(card)
+        # Concrete references precede the broad category distribution.
+        entry = {'item_id': item, 'competitors': entry.pop('competitors'), **entry}
         external.append(entry)
         register(f'E{n+1}','public_observed',['owned_products',n,'market_position'],
                  selection=m.get('competitor_examples',{}).get('selection'))
-    similar = []
-    described = set(owned_ids)
+    from agent_simulation.agents.context.seller_references import usable_reference
+    targets = [details.get(item, p) for p in products if (item := p['item_id']) in
+               state.get('requested_price_item_ids', owned_ids)]
+    groups = {}
     segments = state.get('retrieved_context', {}).get('history', {}).get('segments', [])
     for number, segment in enumerate(segments, 1):
         require(segment['owner_id'] == seller, 'Foreign retrieved history')
-        clock = segment['clock']
+        clock, item = segment['clock'], segment['item_id']
         source = 'observed' if clock == 'observed_time_index' else 'settled'
-        item = segment['item_id']
-        ref = f'H{number}'
-        rows, keys = [], []
+        group = groups.setdefault((item, clock), dict(ref=f'H{number}', source=source,
+                                                     runs=[], keys=[], indices=[]))
+        ref = group['ref']
+        rows = []
         for row_number, row in enumerate(segment['records'], 1):
             index = row['index']
             key, existing_ref = add_fact(clock, item, index, row, ref)
@@ -221,20 +228,32 @@ def project_seller(state, *, include_audit=True):
                 citation_refs[number, row_number] = existing_ref or ref
             rows.append((index, row if existing_ref is None else None))
             if existing_ref is None:
-                keys.append(key)
-        price_runs = runs(rows)
-        if not price_runs:
+                group['keys'].append(key)
+        # Keep segment boundaries: gaps in retrieved history may hide other prices.
+        group['runs'].extend(runs(rows))
+        group['indices'].append(number - 1)
+    memory_refs = {citation_refs.get((match['segment_number'], match['record_number']))
+                   for memory in memories for evidence in memory.get('evidence_times', [])
+                   for match in evidence.get('same_observations_in_retrieved_history', [])}
+    similar = []
+    for (item, clock), group in groups.items():
+        if not group['runs']:
             continue
-        entry = dict(evidence_ref=ref, source=source, item_id=item)
-        if item not in described:
-            require(item in details, 'Missing retrieved product description')
-            entry['product'] = {k: v for k, v in details[item].items()
+        require(item in details or item in owned_ids, 'Missing retrieved product description')
+        profile = details.get(item, next((p for p in products if p['item_id'] == item), {}))
+        if item not in owned_ids and group['ref'] not in memory_refs and not usable_reference(profile, targets):
+            continue
+        entry = dict(evidence_ref=group['ref'], source=group['source'], item_id=item)
+        if item not in owned_ids:
+            entry['product'] = {k: v for k, v in profile.items()
                                 if k in ('item_title', 'brand_name', 'category_level3_name')}
-            described.add(item)
-        entry['price_runs'] = price_runs
+        entry['price_runs'] = sorted(group['runs'], key=lambda r: r['observation_range'])
         similar.append(entry)
-        register(ref, source, ['retrieved_context', 'history', 'segments', number - 1],
-                 keys, match=segment.get('match'))
+        path = ['retrieved_context', 'history', 'segments']
+        if len(group['indices']) == 1:
+            path.append(group['indices'][0])
+        register(group['ref'], group['source'], path, group['keys'],
+                 segment_indices=group['indices'])
     history = {'price_changes': summaries, 'similar_evidence': similar}
     for memory in memories:
         require(memory.get('owner')==f'seller:{seller}','Foreign or unattributed long-term memory')

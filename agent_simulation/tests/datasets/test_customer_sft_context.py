@@ -175,7 +175,7 @@ class CustomerStageContextTests(unittest.TestCase):
             self.assertEqual(connection.execute(
                 "SELECT price_raw FROM ranking_observations WHERE item_id=2").fetchone(), (0,))
 
-    def test_both_stages_have_history_and_older_retrieval_without_target_leakage(self):
+    def test_stages_filter_unrelated_history_without_target_leakage(self):
         past = [{'session_id': i, 'time_index': i, 'query': f'过去的搜索{i}',
                  'clicked_items': [], 'purchased_items': []} for i in range(1, 41)]
         request = {
@@ -196,15 +196,20 @@ class CustomerStageContextTests(unittest.TestCase):
         self.assertEqual(retrieve.call_args_list[1].args[1], '本次目标搜索')
         qi, ri = (decode_input(s['messages'][1]['content']) for s in (query, response))
         self.assertEqual(qi['profile'], ri['profile'])
-        self.assertEqual(qi['short_term_memory'], ri['short_term_memory'])
+        self.assertEqual(qi['short_term_memory']['recent_search_statistics'],
+                         ri['short_term_memory']['recent_search_statistics'])
+        self.assertEqual(ri['short_term_memory']['search_history'], qi['short_term_memory']['search_history'][-2:])
+        self.assertEqual(ri['short_term_memory']['history_selection']['available_recent_events'], 10)
         self.assertEqual(len(qi['short_term_memory']['search_history']), 10)
         for state in (qi, ri):
             self.assertNotIn('ranking', state['retrieved_context']['history'])
             self.assertTrue(all('match' not in seg for seg in state['retrieved_context']['history']['segments']))
             segments = state['retrieved_context']['history']['segments']
-            self.assertTrue(segments)
             self.assertTrue(all(r['time_index'] < 31 for s in segments for r in s['records']))
             self.assertEqual(state['long_term_memory'], [])
+        self.assertTrue(qi['retrieved_context']['history']['segments'])
+        # These older events have neither a related query nor a matching product.
+        self.assertEqual(ri['retrieved_context']['history']['segments'], [])
         self.assertNotIn('query', qi)
         self.assertNotIn('displayed_items', qi)
         self.assertNotIn('本次目标搜索', query['messages'][1]['content'])

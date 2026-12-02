@@ -2,19 +2,7 @@
 from agent_simulation.data.common import require
 
 
-def single_item_actions(ids):
-    actions = [{"clicked_item_ids": [], "purchased_item_ids": []}]
-    for item in ids:
-        for click, purchase in ((True, False), (False, True), (True, True)):
-            actions.append({"clicked_item_ids": [item] if click else [],
-                            "purchased_item_ids": [item] if purchase else []})
-    return actions
-
-
-def single_item_schema(ids, *, compact=False):
-    actions = single_item_actions(ids)
-    # Compact prompt notation; keep the existing decoder/validator contract by default.
-    return {"enum": actions} if compact else {"anyOf": [{"const": action} for action in actions]}
+from agent_simulation.agents.actions import single_item_actions, single_item_schema
 
 
 def validate_request_splits(records):

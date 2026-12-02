@@ -35,6 +35,9 @@ def _decision_request(case, style):
     stage, role = case["stage"], case["role"]
     frozen = case.get("direct_request")
     direct = stage == "query" or style == "direct"
+    from agent_simulation.agents.context.requests import PROTOCOL
+    if frozen and frozen.get("context_protocol") == PROTOCOL:
+        return deepcopy(frozen if style == 'direct' else case['student_request'])
     if frozen and direct:
         return deepcopy(frozen)
     context = case.get("evidence_context", case.get("context", {})) if role == "customer" else case.get("context", {})
@@ -91,6 +94,13 @@ def _decision_request(case, style):
 def decision_request(case, style, *, generation_mode="blind"):
     from agent_simulation.evaluation.teacher_modes import constrained_schema, prepare_teacher_request, seller_citation_note
     request = _decision_request(case, style)
+    from agent_simulation.agents.context.requests import PROTOCOL
+    if request.get("context_protocol") == PROTOCOL:
+        if generation_mode == "blind":
+            return request
+        require(style != "direct", "Answer conditioning requires a rationale")
+        from agent_simulation.evaluation.star_curation import request_for
+        return request_for({**case, "student_request": request}, generation_mode)
     context = case.get("evidence_context", case.get("context", {}))
     request["final_schema"] = constrained_schema(request["final_schema"], context)
     if case["role"] == "seller" and context.get("seller_view_version") and style != "direct":
@@ -286,12 +296,23 @@ def prepare(args):
 
 def load_cases(path):
     manifest=json.loads((path/"manifest.json").read_text())
+    from agent_simulation.agents.context.requests import PROTOCOL
+    if manifest.get("protocol") == PROTOCOL:
+        from agent_simulation.evaluation.star_requests import load_release
+        return load_release(path)[0]
     require(manifest.get("status")=="complete" and sha256(path/"cases.jsonl")==manifest["cases_sha256"],
             "Incomplete or changed cohorts")
     return [json.loads(line) for line in (path/"cases.jsonl").read_text().splitlines()]
 
 
 def quality(case, action, rationale, messages, style, semantic_review=None):
+    from agent_simulation.agents.context.requests import PROTOCOL
+    if case.get('direct_request', {}).get('context_protocol') == PROTOCOL:
+        if style == 'direct':
+            return {'accepted': action == case['target'], 'exact_action': action == case['target']}
+        from agent_simulation.evaluation.shared_context import check_output
+        return check_output(case, {'messages': messages, 'generation_mode': 'blind',
+                                   'semantic_review': semantic_review or {}})
     trajectory={"role":case["role"],"stage":case["stage"],"response_style":"ekb" if style!="direct" else "direct",
                 "messages":messages,"rationale":rationale,"final_action":action,"semantic_review":semantic_review or {}}
     if case["role"]=="customer":
@@ -371,7 +392,8 @@ def generate(args):
         return
     tokenizer=load_tokenizer(args.tokenizer,local_files_only=True)
     with closing(AgenticClient(args.url,args.model,tokenizer,max_new_tokens=args.max_new_tokens,
-        temperature=args.temperature,seed=args.seed,timeout=300,context_limit=8192,stream=True,
+        temperature=args.temperature,seed=args.seed,timeout=300,
+        context_limit=json.loads((args.cohorts/"manifest.json").read_text()).get("context_limit", 8192),stream=True,
         log_path=args.output/f"calls-{len(prior)}-{time.time_ns()}.jsonl")) as client, path.open("a") as stream:
         client.check_models()
         async def run():
@@ -386,7 +408,7 @@ def generate(args):
                         reply=await client.acomplete(request,call_id=case["case_id"])
                         value=strict_json(reply["content"])
                         validate_arguments(value,request["final_schema"])
-                        direct=args.style=="direct" or case["stage"]=="query"
+                        direct="rationale" not in request["final_schema"].get("properties", {})
                         action=value if direct else value["action"]
                         rationale={} if direct else value["rationale"]
                         messages=request["messages"]+[reply]
@@ -531,8 +553,10 @@ def comparison(args):
             require(predictions["zero_shot"][key]["request_sha256"]==predictions["sft"][key]["request_sha256"],
                     "Evaluation input or schema changed")
         else:
-            require(cases[key]["role"] == "customer" and cases[key]["stage"] == "response",
-                    "Generated-CoT comparison is Response-only")
+            from agent_simulation.agents.context.requests import PROTOCOL
+            require(cases[key].get("direct_request", {}).get("context_protocol") == PROTOCOL
+                    or (cases[key]["role"] == "customer" and cases[key]["stage"] == "response"),
+                    "Generated-CoT comparison requires a supported frozen request")
             requests = {name: decision_request(cases[key], style) for name, style in expected_styles.items()}
             require(requests["zero_shot"]["messages"][1:] == requests["sft"]["messages"][1:]
                     and requests["zero_shot"]["tools"] == requests["sft"]["tools"] == [],
@@ -579,7 +603,7 @@ def comparison(args):
                 "improvement":float(delta.mean()),"paired_bootstrap_95pct":np.quantile(samples,[.025,.975]).tolist()}
     report={"protocol": ("paired fixed inputs, same base family, same output budget; conditional behavior pilot"
                          if protocol == "direct" else
-                         "same frozen Response context; direct baseline versus student-generated short CoT and action"),
+                         "same frozen decision context; direct baseline versus student-generated short CoT and action"),
             "response_protocol": protocol, "decoder_schema_sha256": decoders[0],
             "training_control": training_control or {"status": "not_verified", "scope": "No controlled CoT-SFT claim"},
             "arm_labels": {"zero_shot": "action_only" if training_control else "baseline",

@@ -23,10 +23,11 @@ from agent_simulation.evaluation.evidence_assessment import (
 )
 from agent_simulation.evaluation.trajectories import digest
 
-LEGACY_VERSION = "star-curation-v1"
-FINITE_VERSION = "star-curation-v2"
-VERSION = "star-curation-v3"
+from agent_simulation.evaluation.star_requests import (
+    LEGACY_VERSION, FINITE_VERSION, VERSION, freeze_condition, record_prompt_matches, request_for,
+)
 CONTEXT = "customer-exposure-v1"
+from agent_simulation.agents.context.requests import PROTOCOL as SHARED_VERSION
 
 
 def encoded(v):
@@ -349,32 +350,6 @@ def student_request(view, role, base=None, *, protocol=VERSION):
     }
 
 
-def request_for(case, mode):
-    require(mode in ("blind", "answer_conditioned"), "Unknown generation mode")
-    request = deepcopy(case["student_request"])
-    if mode == "answer_conditioned" and request.get("rationale_protocol") in (
-        FINITE_VERSION,
-        VERSION,
-    ):
-        from agent_simulation.evaluation.star_claims import conditioned_appendix
-
-        request["messages"].append(
-            {
-                "role": "user",
-                "content": conditioned_appendix(encoded(case["target"]), case["role"]),
-            }
-        )
-    elif mode == "answer_conditioned":
-        request["messages"].append(
-            {
-                "role": "user",
-                "content": "教师私有动作条件："
-                + encoded(case["target"])
-                + "。先评估证据再解释；action保持此值，正文不提本条条件，证据不足可直接说明。",
-            }
-        )
-    return request
-
 
 def eligible(case):
     if case["role"] == "customer":
@@ -385,6 +360,9 @@ def eligible(case):
 
 def check_output(case, record):
     """Recompute all facts/claims; no serialized accepted flag is trusted."""
+    if case["student_request"].get("rationale_protocol") == SHARED_VERSION:
+        from agent_simulation.evaluation.shared_context import check_output as shared_check
+        return shared_check(case, record)
     reasons = []
     valid = False
     exact = False
@@ -414,7 +392,8 @@ def check_output(case, record):
         r = value["rationale"]
         view = case["view"]
         role = case["role"]
-        exact = action == case["target"]
+        from agent_simulation.agents.actions import actions_equal
+        exact = actions_equal(action, case["target"])
         if not exact:
             reasons.append("observed_action_mismatch")
         if case["student_request"].get("rationale_protocol") in (
@@ -596,12 +575,17 @@ def export_rows(cases, records, *, k=8, fallback_k=1):
                     "scene_id",
                     "candidate_item_ids",
                     "dataset_manifest_sha256",
+                    "evaluation_protocol",
+                    "source_response_target",
+                    "candidate_sampling",
+                    "price_policy",
                 )
                 if key in c
             },
             "case_id": c["case_id"],
             "role": c["role"],
-            "stage": "response" if c["role"] == "customer" else "seller",
+            "stage": c.get("stage", "response" if c["role"] == "customer" else "seller"),
+            **({"context_sha256": c["context_sha256"]} if "context_sha256" in c else {}),
             "source_split": "train",
             "partition": "fit",
             "tools": [],
@@ -652,7 +636,7 @@ def export_rows(cases, records, *, k=8, fallback_k=1):
                             [release_id, c["role"], r["generation_mode"]]
                         ),
                         "action_mode": (
-                            "single_item" if c["role"] == "customer" else "prices"
+                            c.get("action_mode", "single_item" if c["role"] == "customer" else "prices")
                         ),
                     }
                 )
@@ -693,8 +677,9 @@ def export_rows(cases, records, *, k=8, fallback_k=1):
                     }
                 )
         if not accepted:
-            prompt = deepcopy(c["student_request"]["messages"])
-            prompt[0]["content"] = "根据给定事实输出action动作JSON，不输出解释。"
+            prompt = deepcopy(c.get("direct_request", c["student_request"])["messages"])
+            if "direct_request" not in c:
+                prompt[0]["content"] = "根据给定事实输出action动作JSON，不输出解释。"
             result["action_only"].append(
                 {
                     **base,
@@ -713,3 +698,40 @@ def export_rows(cases, records, *, k=8, fallback_k=1):
                 }
             )
     return result
+
+
+def rebuild_case(case):
+    """Recheck the frozen sidecar before planning or exporting."""
+    protocol = case["student_request"].get("rationale_protocol", LEGACY_VERSION)
+    if case["role"] == "customer":
+        view = customer_view(
+            case["source_input"],
+            case["exposures"],
+            session_id=case["source_request_id"],
+        )
+        request = student_request(view, "customer", protocol=protocol)
+    else:
+        from agent_simulation.evaluation.seller_readable import readable_view
+        from experiments.cot_sft_pilot import decision_request
+
+        view = readable_view(case["context"])
+        request = student_request(
+            view, "seller", decision_request(case, "concise"), protocol=protocol
+        )
+    require(
+        case["view"] == view and case["student_request"] == request,
+        "Frozen context/request changed",
+    )
+    if protocol in (FINITE_VERSION, VERSION):
+        for properties in (
+            lambda r: r["final_schema"]["properties"],
+            lambda r: r["final_schema"]["properties"]["rationale"]["properties"],
+        ):
+            require(
+                list(properties(case["student_request"])) == list(properties(request)),
+                "V2 decoder property order changed",
+            )
+    from agent_simulation.agents.schemas import validate_arguments
+
+    validate_arguments(case["target"], request["final_schema"]["properties"]["action"])
+

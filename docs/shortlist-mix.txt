@@ -1,0 +1,72 @@
+Customer Response v4：可配置召回混合与解释对照（2026-12-02）
+
+当前部署
+服务器项目：/root/autodl-tmp/zhz/llm_simulation/ecommerce-agent-simulation
+默认冻结版本：result/customer-shortlists-v4-20261202
+候选协议：weighted-recall-shortlist-v4。v2/v3发布和历次生成原样保留。
+本轮只改召回混合与Customer Response解释提示词，Query/Seller提示词、场景/质量选样配置未改。
+
+召回配置
+configs/customer_shortlists.json：
+  {"route_weights": {"content": 0.7, "random": 0.15, "collaborative": 0.15}}
+三个权重可调，不必加总为1；0停用该路。全部为0、负数、非有限数及拼错字段会报错。
+权重作用于补入的未交互候选位置；真实点击/购买全部保留，不参与这部分配额。
+三路原始打分和topk继续调用UserMirrorer代码；v4项目适配层改用平滑加权轮转合并，旧协议仍使用原合并。
+每次按权重分配下一个唯一候选，重复ID不占额外位置；一路耗尽时由仍有候选的路继续补足。
+同标题不同ID保留，可以比较其店铺、报价等差异；未增加类别硬门槛、历史门槛或语义淘汰。
+内容一路内部仍为75%当前query+25%既往兴趣；这是一路内部相关性，与最终70/15/15混合比例不同。
+每条私有构造审计记录配置及未交互候选的来源路；这些构造字段不进入公共Agent/CoT输入。
+短列表很短时有整数取整，实际比例不会逐条严格等于配置；来源路也不等于商品品类。
+
+同query曝光核查
+请求1912，query=ins高颜值小学生双肩，时点60727，原始曝光136件。
+原始曝光包含双肩包71件、女士包袋54件、文具袋4件等。
+旧短列表中的3391挂件、236494笔袋和186060书包均在这同一次曝光中，不是从历史补入或合并其他query。
+v3抽出3件时配饰占2件，放大了边缘候选；v4为186060小猫包3595、236478同标题小猫包3087、236455房子包2198。
+两件来自content，一件来自random；不是按类别筛除后凑出的结果。源日志未说明为何曝光那些配饰。
+原始核查：tmp/shortlist-mix-20261202/exposure-check.json。
+
+冻结与默认入口
+以v3原有529个父请求重建：fit302/dev76/audit151，全部父输入、原label、分区和逐请求候选数量相同。
+364条短列表改变，3584个候选出现的报价逐一与当前曝光核对；无新增样本或淘汰。
+4条原始单曝光、7条为完整保留动作而超过12件的列表继续保留。
+未交互候选2747个：content1968（71.64%）、collaborative402（14.63%）、random377（13.72%）。
+默认Customer prepare与customer_scenes CLI已指向v4；旧版本可显式读取。
+修改配置只影响下一次构造，不改变已有冻结版本。请发布到新目录，并为后续实验指定新版本：
+  MEMORY_BGE_DEVICE=cpu ./agent_simulation/python.sh -m experiments.freeze_customer_shortlists --base-release result/customer-shortlists-v4-20261202 --recall-policy configs/customer_shortlists.json --output result/YOUR_NEW_RELEASE
+  ./agent_simulation/python.sh -m experiments.star_curation prepare --customer result/YOUR_NEW_RELEASE --output tmp/YOUR_NEW_SHARED_RELEASE
+省略--customer使用当前v4默认。场景/质量比例继续在configs/cot_selection.json配置，见docs/cot-selection.txt。
+
+提示词与真实6.1sol对照
+沿用stimulus/knowledge/evaluation/evidence_refs结构。
+评价段整体改为连接相关历史与一两项有意义的商品差异；提供一个正向未行动表达示例，未追加禁止清单。
+首轮仍出现尺码未知所以未行动的补理由，保留全部输出后整体修订一次评价段。
+最终A=v3上下文+原提示词；B=只改提示词；C=只改混合后的上下文；D=两者都改。
+同一批8条、同一真实label，最终32个条件生成；A/C原始控制输出不变，B/D整组重生成，无逐条择优或输出修补。
+首轮32条及8条盲输出保存在comparison-round1、generation-round1；最终另有8条独立盲输出。
+使用用户指定gpt-6.1-sol原生子代理实际生成，不提供API temperature/top_p控制。
+同8条开发样本用于观察与修订，没有独立留出；上下文变化也会自然改变候选相关的历史检索。
+
+结果与局限
+书包：评价段比较同标题3087/3595与2198春游包；历史段仍有“没有相关书包购买经历”的过强表述，应限于所给历史范围，原输出未改。
+板鞋：把近期星星腰带点击与雾霾蓝星星鞋联系起来；包包：解释大容量和多隔层各自用途，不只是罗列价格。
+颈椎枕与酸奶有更直接的同用途、同价不同店比较；小蘑菇和拖鞋原有具体联系基本保留。
+旗舰店点击理由更集中，但缺少个性化历史；单改提示词组仍有将未知信息直接解释成未购买的句子。
+最终独立盲生成完整动作精确命中0/8；官方STaR回退8条后导出8条，不能声称行为预测提高。
+回退使用与官方请求逐项相同的D组原始输出，reused-conditionals.json记录来源，没有另做8次新调用。
+学生SFT输入不含私有label条件；没有训练或全量生成。
+
+预算与验证
+完整输出JSON项目token均值/最大值：A219.5/297，B214.6/277，C210.4/281，D216.9/281，均在512内。
+条件输入均值/最大值：A2259.4/3371，B2251.4/3363，C2079.4/2944，D2071.4/2936。
+未增加预算；数字使用项目Qwen tokenizer，不是6.1sol计费token。上下文缩短仅是这8条的观察。
+71项回归测试通过；11条长度例外均经生产上下文，动作完整、预算内，最大条件输入5419 token。
+CPU BGE构造，未启动GPU推理或训练服务。
+
+交付记录
+任务目录：tmp/shortlist-mix-20261202/
+final/comparison.txt：8条×4组完整解释及逐条复核。
+final/quality-comparison.json：结构化质量对照及独立盲动作。
+final/completion-audit.json：当前部署逐项完成核查。
+final/generation/sft.jsonl：官方STaR导出的8条样本。
+frozen-check.json：529条冻结不变量、混合比例和弱样本候选变化。

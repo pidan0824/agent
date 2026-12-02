@@ -1,0 +1,54 @@
+服务器可靠性与职责整理（2026-12-02）
+
+项目：/root/autodl-tmp/zhz/llm_simulation/ecommerce-agent-simulation
+本轮没有改动行为提示词、短列表候选、真实标签或原始生成答案，也没有对真实模型执行新的 STaR 微调。
+
+关于 STaR 能否改善漏选
+当前接入的官方 STaR 循环负责盲生成、答案判定、失败后的真实标签条件解释，以及训练样本导出。标签回退可以把“小蘑菇只预测1次点击”变成按真实5次点击/1次购买撰写的训练样本，但生成这一条记录并未更新模型参数。
+因此，8/8 导出表示八条样本可以用于训练，不是模型盲预测准确率达到100%。学习是否改善，要在后续微调后用独立数据、不给标签来测动作发生、数量、商品集合和完整匹配。当前仍保留严格匹配和购买兼容匹配两种口径。
+
+已实施
+1. 明确工程故障与模型错误的边界。
+   - 生成前检查整批冻结请求、schema、标签契约与判定策略。坏配置直接抛 STaRContractError，保留原始异常原因，定位 case、mode、task。
+   - 解析模型答案时，只把实际 JSON/参数校验失败记为模型输出不合格；schema 校验有专用 ArgumentValidationError。校验器内部 ValueError、KeyError 等不再吞成样本拒绝。
+   - 网络、调用和内部执行故障保留原异常和任务标识，已完成记录可用于恢复。
+   - 原始模型输出错误仍按既定 STaR 机制回退，不增加语义筛选。
+2. 原子发布多文件产物。
+   - 当前 STaR 导出、旧 STaR 导出、shared prepare、CoT 选样、短列表冻结统一写 staging，完成后整体重命名发布。
+   - 写入失败保留临时目录，异常明确指出路径；正式目录不出现半成品。重新运行同一命令即可从保存的输入重建。
+   - 已发布产物仍不可覆盖；发布锁避免并发写入同一目标。文件写入完成后 flush/fsync。
+3. 拆出公共职责，解除正式引擎对旧 CLI/旧 curation 的直接依赖。
+   - evaluation/star_requests.py：冻结请求、旧条件记录兼容、输入契约、公共答案解析、release 加载。
+   - data/releases.py：JSON/JSONL 读写与目录发布。
+   - 新、旧引擎调用共用逻辑；历史入口保留薄兼容转发。正式引擎独立导入不会加载旧 star_curation 或 experiments.star_curation。
+   - 哈希函数保留历史序列化格式，迁出重型 trajectory 模块，旧身份未改变。
+4. 旧 Customer 编码隔离。
+   - customer.py 从混合新旧写入逻辑收敛为现用渲染路径。
+   - 历史编解码移至 customer_legacy.py；默认写入只走当前 pack，旧产物仍可解码，旧格式测试也保留。
+5. 排序权重加载收敛。
+   - 四份复制且吞异常的 load_model 替换成一个严格加载实现，默认 pipeline 同样复用它。
+   - 缺失文件/参数、额外参数、形状不匹配明确报错，不再打印“重新初始化”然后返回；已验证缺失参数失败不改变原模型权重。
+   - KuaiSearch 模型计算逻辑未改。原上游 commit/hash 保留，新增精确本地补丁及补丁 hash，修订后的源码 hash 同步登记。
+6. 本地推理可定位、可退出。
+   - 增加独立 --startup-timeout，默认600秒，与单次请求超时分开。
+   - 初始化超时标明进程和模型并清理 worker；子进程异常带回原始堆栈和阶段/调用标识。
+
+真实服务器验证
+- 书包真实 case 缺少 schema、判定策略写错：都在前置检查明确报错，生成调用0次；原异常分别为 KeyError/ValueError。
+- 模拟第二个导出文件写入时磁盘写满：正式目录不存在，错误记录含 staging 路径；同路径重跑成功，不新增生成调用；失败现场仍保留。
+- 历史 v3 记录仍选中8条；最近购买兼容批次仍选中8条，其中2条盲生成、6条回退；导出的训练记录与改动前逐条完全相等。
+- 正式默认 v4 入口重建同八例：完整请求、冻结条件、候选和标签全部一致，购买兼容口径不变。
+- 故障测试覆盖：后置坏 case 阻止整批调用、冻结消息损坏、内部解析/校验故障、网络中断续跑不重复完成调用、导出中断恢复、权重加载失败、启动超时清理、子进程堆栈传回。
+
+服务器完整 unittest：1195 项，OK，2 项跳过，约81.9秒；包括新增的10项故障/边界测试。日志为 tmp/reliability-fixes-20261202/full-final.log，服务器源码已与最终改动清单逐文件核对。
+
+文件与恢复
+- tmp/reliability-fixes-20261202/real-verification.json：真实故障复现与恢复结果。
+- tmp/reliability-fixes-20261202/default-entry-check.json：默认入口一致性。
+- tmp/reliability-fixes-20261202/changes.patch：本轮差异。
+- tmp/reliability-fixes-20261202/all-original-sources.tar.gz：全部原文件备份。
+- tmp/reliability-fixes-20261202/final-source-hashes.json：最终文件清单/hash。
+- agent_simulation/platform/ranking/checkpoint-loading.patch 与 platform/kuaisearch.json：上游来源与局部修补记录。
+
+恢复边界
+生成过程的完成记录由原 RowJournal 持久化；发布中断的 staging 不自动删除，便于检查。重新导出从保存记录重建文件，不重新调用模型。已发布的 release 仍要求使用新目录，防止改写历史实验。

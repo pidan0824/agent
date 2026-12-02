@@ -32,7 +32,7 @@ async def run_workflow(*, messages, complete, validate_final):
 
 
 def action_output(stage, *, allow_control_actions=False, displayed_ids=None,
-                  price_ids=None, allow_unknown_prices=False):
+                  price_ids=None, allow_unknown_prices=False, response_action_mode="multi_item"):
     """Declare the final-answer contract from the decision scope."""
     if stage == "seller":
         require(price_ids is not None, "Seller generation requires price targets")
@@ -50,6 +50,11 @@ def action_output(stage, *, allow_control_actions=False, displayed_ids=None,
             field["items"]["enum"] = ids
         if not ids:
             alternatives = [{"const": {"clicked_item_ids": [], "purchased_item_ids": []}}]
+    if stage == "response":
+        require(response_action_mode in ("single_item", "multi_item"), "Unknown Response action mode")
+        if response_action_mode == "single_item":
+            from agent_simulation.agents.actions import single_item_schema
+            alternatives = [single_item_schema(ids)]
     if allow_control_actions and stage == "query":
         alternatives.append(
             {
@@ -68,11 +73,20 @@ def action_output(stage, *, allow_control_actions=False, displayed_ids=None,
 
 
 def decision_request(messages, tools, tokenizer, *, role, stage, max_output_tokens=0,
-                     allow_wait=False, displayed_ids=None, price_ids=None):
-    request, count = prepare_request(messages, tools, tokenizer, max_output_tokens=max_output_tokens)
-    request['agent_role'] = role
-    request['decision_stage'] = stage
-    request['action_output'] = action_output(stage, allow_control_actions=allow_wait,
-                                            displayed_ids=displayed_ids, price_ids=price_ids,
-                                            allow_unknown_prices=stage == "seller")
+                     allow_wait=False, displayed_ids=None, price_ids=None, response_action_mode="multi_item",
+                     response_style="direct"):
+    from agent_simulation.agents.context.requests import PROTOCOL, context_digest, with_rationale
+    request = dict(messages=messages, tools=tools, agent_role=role, decision_stage=stage,
+                   context_protocol=PROTOCOL, context_sha256=context_digest(messages),
+                   action_mode=response_action_mode if stage == "response" else stage,
+                   action_output=action_output(stage, allow_control_actions=allow_wait,
+                       displayed_ids=displayed_ids, price_ids=price_ids,
+                       allow_unknown_prices=stage == "seller", response_action_mode=response_action_mode))
+    if response_style == "cot":
+        schemas = request.pop("action_output")["final_schemas"]
+        request["final_schema"] = schemas[0] if len(schemas) == 1 else {"anyOf": schemas}
+        request = with_rationale(request, stage)
+        request["json_schema"] = request["final_schema"]
+    prepared, count = prepare_request(request["messages"], tools, tokenizer, max_output_tokens=max_output_tokens)
+    request.update(prepared)
     return request, count

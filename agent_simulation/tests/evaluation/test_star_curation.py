@@ -18,7 +18,9 @@ from agent_simulation.evaluation.star_curation import (
     encoded,
 )
 from agent_simulation.inference.vllm import _generation_schema
-from experiments.star_curation import rebuild, load_release, write_rows, write_json
+from agent_simulation.evaluation.star_curation import rebuild_case as rebuild
+from agent_simulation.evaluation.star_requests import load_release
+from agent_simulation.data.releases import write_rows, write_json
 from agent_simulation.data.common import sha256
 
 
@@ -463,89 +465,12 @@ class StarTests(unittest.TestCase):
                     "cases_sha256": sha256(root / "cases.jsonl"),
                 },
             )
-            loaded = load_release(root)[0]
-            self.assertEqual(loaded, [c])
-            schema = loaded[0]["student_request"]["final_schema"]
-            self.assertEqual(list(schema["properties"]), ["rationale", "action"])
-            visible = json.loads(loaded[0]["student_request"]["messages"][1]["content"])
-            self.assertLess(
-                list(visible).index("query"), list(visible).index("history_events")
-            )
-            with (root / "cases.jsonl").open("a") as out:
-                out.write("\n")
-            with self.assertRaises(ValueError):
+            with self.assertRaisesRegex(ValueError, "Only current shared-context"):
                 load_release(root)
         c["view"]["query"] = "changed"
         with self.assertRaises(ValueError):
             rebuild(c)
 
-    def test_explicit_runner_resume_with_fake_client_only(self):
-        from argparse import Namespace
-        from unittest.mock import patch
-        from experiments.star_curation import run
-
-        c = fixture()
-        manifest = {
-            "cases_sha256": "fixture",
-            "k": 2,
-            "fallback_k": 1,
-            "seed": 9,
-            "max_new_tokens": 768,
-            "context_limit": 32768,
-            "tokenizer": "fixture",
-            "capacity_blocked": [],
-            "temperature": 0.7,
-        }
-        calls = []
-
-        class FakeClient:
-            def __init__(self, *a, **kw):
-                self.seed = None
-
-            def close(self):
-                pass
-
-            def check_models(self):
-                pass
-
-            def complete(self, request, *, call_id):
-                conditioned = len(request["messages"]) == 3
-                mode = "answer_conditioned" if conditioned else "blind"
-                calls.append((mode, self.seed))
-                wrong = {"clicked_item_ids": [2], "purchased_item_ids": []}
-                return record(c, mode, action=None if conditioned else wrong)[
-                    "messages"
-                ][-1]
-
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            out = root / "run"
-            args = Namespace(
-                release=root,
-                output=out,
-                url="unused",
-                model="fake",
-                resume=False,
-                timeout=1,
-            )
-            with patch("experiments.star_curation.ROOT", root), patch(
-                "experiments.star_curation.load_release", return_value=([c], manifest)
-            ), patch(
-                "experiments.star_curation.load_tokenizer", return_value=object()
-            ), patch(
-                "agent_simulation.inference.agentic.AgenticClient", FakeClient
-            ):
-                run(args)
-                self.assertEqual(
-                    [m for m, _ in calls], ["blind", "blind", "answer_conditioned"]
-                )
-                self.assertEqual(len(set(s for _, s in calls)), 3)
-                args.resume = True
-                run(args)
-                self.assertEqual(len(calls), 3)
-                args.model = "different"
-                with self.assertRaises(ValueError):
-                    run(args)
 
     def test_agentic_client_payload_keeps_reference_enum(self):
         import httpx

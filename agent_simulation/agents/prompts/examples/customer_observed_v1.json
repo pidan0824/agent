@@ -1,0 +1,208 @@
+{
+  "version": "observed-v1",
+  "description": "Source-derived excerpts and observed actions, not human motive labels. Runtime excludes same-actor or overlapping-offer examples.",
+  "records": [
+    {
+      "kind": "first_observed_same_item_purchase",
+      "case_id": "response:408286:positive:690321",
+      "actor_id": 46555,
+      "facts_sha256": "68c7f585796c9c4a94eded1b27325ee4f4d64ad79941ba9c236024e42d4d95eb",
+      "offer_ids": [
+        690321,
+        390085,
+        410053
+      ],
+      "example": {
+        "query": "话费充值",
+        "history_excerpt": {
+          "queries": [
+            "联通充值话费"
+          ],
+          "clicked": "联通100元充值",
+          "purchased_count": 0
+        },
+        "offers": [
+          [
+            690321,
+            "联通100元 / 4小时内到账",
+            9448.0
+          ],
+          [
+            390085,
+            "联通100元",
+            9445.0
+          ],
+          [
+            410053,
+            "联通100元",
+            9449.0
+          ]
+        ],
+        "observed_action": {
+          "clicked_item_ids": [
+            690321
+          ],
+          "purchased_item_ids": [
+            690321
+          ]
+        }
+      }
+    },
+    {
+      "kind": "repeat_purchase",
+      "case_id": "response:28824:positive:45742",
+      "actor_id": 318,
+      "facts_sha256": "6ffd25c58fb133dbe7acc23f002a3b3db6a1cf95b5e12f3594c849a926a90446",
+      "offer_ids": [
+        45742,
+        45825,
+        45743,
+        762497
+      ],
+      "example": {
+        "query": "冷萃酸奶甜心小洋",
+        "history_excerpt": {
+          "item_id": 45742,
+          "click_occurrences": 1,
+          "purchase_occurrences": 1
+        },
+        "offers": [
+          [
+            45742,
+            "半脱十拼",
+            3980.0
+          ],
+          [
+            45825,
+            "一单2盒 / 480克",
+            3980.0
+          ],
+          [
+            45743,
+            "冷萃甜品调色盘",
+            4980.0
+          ],
+          [
+            762497,
+            "干噎冷萃酸奶4瓶",
+            3900.0
+          ]
+        ],
+        "observed_action": {
+          "clicked_item_ids": [],
+          "purchased_item_ids": [
+            45742
+          ]
+        },
+        "shops": {
+          "45742": "甜心小洋2",
+          "45825": "甜心小洋2",
+          "45743": "小花家的蛋糕",
+          "762497": "三江韵青海专卖店"
+        }
+      }
+    },
+    {
+      "kind": "click_only",
+      "case_id": "response:169231:positive:816580",
+      "actor_id": 3066,
+      "facts_sha256": "25b58f57ae92781bdeb997dd1e579b659cea8580ea51e1574ac9a1e9b88c026c",
+      "offer_ids": [
+        816580,
+        2068264,
+        400723
+      ],
+      "example": {
+        "query": "袜子男士防臭夏季",
+        "history_excerpt": {
+          "clicked_brands": [
+            "一只鱼马壮"
+          ]
+        },
+        "offers": [
+          [
+            816580,
+            "一只鱼马壮 / 防臭吸汗透气 / 春夏纯棉",
+            2999.0
+          ],
+          [
+            2068264,
+            "一只鱼马壮 / 秋冬季 / 防臭吸汗透气",
+            2999.0
+          ],
+          [
+            400723,
+            "夏季透气薄款 / 防臭 / 船袜",
+            480.0
+          ]
+        ],
+        "observed_action": {
+          "clicked_item_ids": [
+            816580
+          ],
+          "purchased_item_ids": []
+        }
+      }
+    },
+    {
+      "kind": "no_action",
+      "case_id": "response:65126:no_action",
+      "actor_id": 21263,
+      "facts_sha256": "0ac8d00709b51ada84045fa2a8d282a33f94ebe09f01c9071af902d1ab937795",
+      "offer_ids": [
+        30141,
+        2672645,
+        795,
+        694335,
+        23848,
+        2672646,
+        413460
+      ],
+      "example": {
+        "query": "轻奢外套",
+        "history_excerpt": {},
+        "offers": [
+          [
+            30141,
+            "轻奢潮牌 / 刺绣外套 / 连帽卫衣",
+            3988.0
+          ],
+          [
+            2672645,
+            "侧边条纹 / 彩虹运动薄款 / 无帽夹克",
+            4480.0
+          ],
+          [
+            795,
+            "轻奢 / 刺绣黑白拼色外套",
+            10900.0
+          ],
+          [
+            694335,
+            "轻奢 / 侧边条纹 / 彩带运动薄款",
+            1580.0
+          ],
+          [
+            23848,
+            "印花短袖T恤",
+            680.0
+          ],
+          [
+            2672646,
+            "轻奢T恤",
+            688.0
+          ],
+          [
+            413460,
+            "衬衫拼接格子外套",
+            688.0
+          ]
+        ],
+        "observed_action": {
+          "clicked_item_ids": [],
+          "purchased_item_ids": []
+        }
+      }
+    }
+  ]
+}

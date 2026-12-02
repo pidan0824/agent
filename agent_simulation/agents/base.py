@@ -19,9 +19,12 @@ class BaseAgent:
         tokenizer,
         *,
         summary_models=None,
+        response_style="direct",
     ):
         require(callable(getattr(model, "complete", None)), "Model must implement complete")
         require(bool(tokenizer.chat_template), "Official chat template is missing")
+        require(response_style in ("direct", "cot"), "Unknown response style")
+        self.response_style = response_style
         self.runtime, self.model, self.tokenizer = runtime, model, tokenizer
         self.summary_models = dict(summary_models) if summary_models is not None else None
         if self.summary_models is not None:
@@ -44,16 +47,18 @@ class BaseAgent:
         return "automatic-context-workflow-v2"
 
     def prepare_request(self, messages, tools, stage, *, role, allow_wait=False,
-                        displayed_ids=None, price_ids=None):
+                        displayed_ids=None, price_ids=None, response_action_mode="multi_item"):
         return decision_request(messages, tools, self.tokenizer, role=role, stage=stage,
             max_output_tokens=getattr(self.model, 'max_new_tokens', 0),
-            allow_wait=allow_wait, displayed_ids=displayed_ids, price_ids=price_ids)
+            allow_wait=allow_wait, displayed_ids=displayed_ids, price_ids=price_ids,
+            response_action_mode=response_action_mode, response_style=self.response_style)
 
     async def _complete(self, run, messages, tools, stage, *, allow_wait=False,
-                        displayed_ids=None, price_ids=None):
+                        displayed_ids=None, price_ids=None, response_action_mode="multi_item"):
         request, count = self.prepare_request(messages, tools, stage, role=run['role'],
                                              allow_wait=allow_wait,
-                                             displayed_ids=displayed_ids, price_ids=price_ids)
+                                             displayed_ids=displayed_ids, price_ids=price_ids,
+                                             response_action_mode=response_action_mode)
         before = self.runtime.revision
         call_id = f'{run["id"]}:{len(run["model_calls"]) + 1}'
         call = {"call_id": call_id, "stage": stage, "input_tokens": count,
@@ -63,6 +68,12 @@ class BaseAgent:
             response = await complete_once(self.model, request, call_id=call_id)
             require(self.runtime.revision == before, "State changed during model generation")
             call["response"] = deepcopy(response)
+            if self.response_style == "cot":
+                import json
+                from agent_simulation.agents.schemas import strict_json
+                from agent_simulation.agents.context.requests import action_from_output
+                action = action_from_output(strict_json(response["content"]), request)
+                return {**response, "content": json.dumps(action, ensure_ascii=False)}
             return response
         except Exception as error:
             call["error"] = f"{type(error).__name__}: {error}"

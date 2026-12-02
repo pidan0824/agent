@@ -20,12 +20,15 @@ class AgenticClient:
     """Keep tool calls intact; the bounded workflow validates tools and final actions."""
 
     def __init__(self, url, model, tokenizer, *, max_new_tokens=2048, timeout=120,
-                 temperature=0, seed=None, log_path=None, transport=None, context_limit=None, stream=False):
+                 temperature=0, seed=None, log_path=None, transport=None, context_limit=None, stream=False,
+                 top_p=None):
         require(bool(model) and type(max_new_tokens) is int and max_new_tokens > 0,
                 "Invalid agentic model or generation budget")
         require(math.isfinite(timeout) and timeout > 0, "Invalid agentic timeout")
         require(math.isfinite(temperature) and 0 <= temperature <= 2,
                 "Invalid agentic temperature")
+        require(top_p is None or (math.isfinite(top_p) and 0 < top_p <= 1), "Invalid top_p")
+        self.top_p = top_p
         require(context_limit is None or (type(context_limit) is int and context_limit > max_new_tokens),
                 "Invalid served context limit")
         self.stream = stream
@@ -42,7 +45,8 @@ class AgenticClient:
     def generator_id(self):
         # Multi-trajectory generation changes the sampling seed between calls.
         return (f"agentic:{self.model}:temperature={self.temperature}:"
-                f"max_new_tokens={self.max_new_tokens}:seed={self.seed}")
+                f"max_new_tokens={self.max_new_tokens}:seed={self.seed}"
+                + (f":top_p={self.top_p}" if self.top_p is not None else ""))
 
     def check_models(self):
         response = self.http.get("models")
@@ -65,6 +69,8 @@ class AgenticClient:
                    "chat_template_kwargs": {"enable_thinking": False}}
         if self.seed is not None:
             payload["seed"] = self.seed
+        if self.top_p is not None:
+            payload["top_p"] = self.top_p
         if prepared["tools"]:
             budget = next((message["content"] for message in reversed(prepared["messages"])
                            if message.get("role") == "user" and isinstance(message.get("content"), str)

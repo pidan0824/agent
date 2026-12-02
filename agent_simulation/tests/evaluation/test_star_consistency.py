@@ -11,7 +11,7 @@ from agent_simulation.evaluation.star_curation import (
     check_output,
 )
 from agent_simulation.evaluation.star_consistency import text_flags, availability
-from experiments.star_curation import rebuild
+from agent_simulation.evaluation.star_curation import rebuild_case as rebuild
 
 
 def case(role="customer"):

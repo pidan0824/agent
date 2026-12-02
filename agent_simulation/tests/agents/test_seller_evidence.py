@@ -137,7 +137,7 @@ class SellerEvidenceTests(unittest.TestCase):
         self.assertEqual(v['history']['similar_evidence'],[])
         self.assertEqual(v['history']['long_term_memory'][0]['supporting_evidence_refs'],['R1:observed'])
 
-    def test_equal_price_fragments_stay_separate_and_keep_their_citations(self):
+    def test_grouped_price_fragments_keep_ranges_and_remap_citations(self):
         ctx = state()
         ctx['short_term_memory'] = []
         first = ctx['retrieved_context']['history']['segments'][0]
@@ -151,11 +151,13 @@ class SellerEvidenceTests(unittest.TestCase):
         ctx['long_term_memory'] = [m]
         view, audit = project_seller(ctx)
         fragments = view['history']['similar_evidence']
-        self.assertEqual([s['evidence_ref'] for s in fragments], ['H1', 'H2'])
-        self.assertEqual([[r['price_raw'] for r in s['price_runs']] for s in fragments],
-                         [[100], [100, 120]])
-        self.assertEqual(view['history']['long_term_memory'][0]['supporting_evidence_refs'], ['H2'])
-        self.assertEqual(audit['evidence']['H2']['path'], ['retrieved_context', 'history', 'segments', 1])
+        self.assertEqual([s['evidence_ref'] for s in fragments], ['H1'])
+        self.assertEqual([r['price_raw'] for r in fragments[0]['price_runs']], [100, 100, 120])
+        self.assertEqual([r['observation_range'] for r in fragments[0]['price_runs']], [[1, 1], [2, 2], [3, 3]])
+        self.assertEqual(view['history']['long_term_memory'][0]['supporting_evidence_refs'], ['H1'])
+        self.assertEqual(audit['evidence']['H1']['segment_indices'], [0, 1])
+        self.assertEqual(audit['evidence']['H1']['record_keys'],
+                         [['observed_time_index', 1, i] for i in (1, 2, 3)])
 
     def test_skipped_observation_breaks_a_run_and_out_of_order_rows_fail(self):
         ctx = state()
@@ -165,8 +167,9 @@ class SellerEvidenceTests(unittest.TestCase):
         second = {**first, 'records': [dict(row, index=i) for i in (0, 1, 2)]}
         ctx['retrieved_context']['history']['segments'] = [first, second]
         view, _ = project_seller(ctx)
-        runs = view['history']['similar_evidence'][1]['price_runs']
-        self.assertEqual([run['observation_range'] for run in runs], [[0, 0], [2, 2]])
+        runs = view['history']['similar_evidence'][0]['price_runs']
+        self.assertEqual([run['observation_range'] for run in runs], [[0, 0], [1, 1], [2, 2]])
+        self.assertEqual(sum(run['observations'] for run in runs), 3)
         second['records'].reverse()
         with self.assertRaisesRegex(ValueError, 'chronological'):
             project_seller(ctx)

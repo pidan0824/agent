@@ -2,7 +2,8 @@
 import json
 import unittest
 from copy import deepcopy
-from agent_simulation.agents.prompts.customer import encode_input, decode_input, messages, factor_history
+from agent_simulation.agents.prompts.customer import decode_input, messages
+from agent_simulation.agents.prompts.customer_legacy import encode_input, factor_history
 from agent_simulation.agents.prompts.context_format import pack, unpack
 
 
@@ -82,7 +83,7 @@ class RepresentationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Reserved"):
             pack([{"$table": 1}, {"$table": 2}], table_paths={()})
 
-    def test_large_exposure_collection_is_separate_from_complete_history(self):
+    def test_large_exposure_collection_is_separate_from_selected_history(self):
         state = {'profile': {'user_id': 7}, 'query': '打底衫',
                  'short_term_memory': {'search_history': [
                      {'query': '浴室柜', 'time_index': i, 'clicked_items': [], 'purchased_items': []}
@@ -92,7 +93,10 @@ class RepresentationTests(unittest.TestCase):
         snapshot = deepcopy(state)
         target = {'clicked_item_ids': [2, 4], 'purchased_item_ids': [4, 8]}
         result = messages(state, target, response=True)
-        self.assertEqual(decode_input(result[1]['content']), {**snapshot, 'profile': {}})
+        visible = decode_input(result[1]['content'])
+        self.assertEqual(visible['displayed_items'], snapshot['displayed_items'])
+        self.assertEqual(visible['short_term_memory']['search_history'], snapshot['short_term_memory']['search_history'][-2:])
+        self.assertEqual(visible['short_term_memory']['history_selection']['available_recent_events'], 30)
         self.assertEqual(state, snapshot)
         self.assertEqual(json.loads(result[-1]['content']), target)
         table = json.loads(result[1]['content'])['displayed_items']['$table']

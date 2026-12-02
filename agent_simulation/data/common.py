@@ -161,3 +161,8 @@ def iter_rows(cursor, size=256):
     while batch := cursor.fetchmany(size):
         for values in batch:
             yield dict(zip(columns, values))
+
+
+def canonical_digest(value):
+    """Stable historical trajectory identity; whitespace is part of this format."""
+    return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True, allow_nan=False).encode()).hexdigest()

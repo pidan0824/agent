@@ -61,6 +61,13 @@ class AgenticClientTest(unittest.TestCase):
             self.assertEqual(record["output_tokens"], 7)
             self.assertEqual(record["finish_reason"], "length")
 
+    def test_official_star_sampling_is_forwarded(self):
+        client = self.client({"role": "assistant", "content": "{}"}, temperature=0.01, top_p=0.9)
+        client.complete({"messages": [{"role": "user", "content": "Choose"}]}, call_id="star")
+        self.assertEqual(self.requests[0]["temperature"], 0.01)
+        self.assertEqual(self.requests[0]["top_p"], 0.9)
+        self.assertIn("top_p=0.9", client.generator_id)
+
     def test_context_overflow_never_contacts_server(self):
         client = self.client({"role": "assistant", "content": "{}"})
         with self.assertRaises(ContextCapacityError):

@@ -47,6 +47,7 @@ def context(
     *,
     cutoff,
     history_query="",
+    history_products=(),
     history_embedder=DEFAULT_HISTORY_ENCODER,
     simulation_before=None,
     prepared_history=None,
@@ -71,7 +72,7 @@ def context(
         "short_term_memory": memory,
         "long_term_memory": deepcopy(list(long_term)),
         "retrieved_context": {"history": pool.retrieve(
-            history_query, embedder=history_embedder, diagnostics=False)},
+            history_query, products=history_products, embedder=history_embedder, diagnostics=False)},
     }
 
 
@@ -124,7 +125,7 @@ def project_customer(state, *, query=False):
             result.append(visible_event)
         return result
 
-    visible = dict(state)
+    visible = deepcopy(state)
     if "profile" in state:
         visible["profile"] = {key: value for key, value in profile.items() if key != "user_id"}
     if "candidate_batch" in state:
@@ -184,4 +185,7 @@ def project_customer(state, *, query=False):
              if key not in ("memory_id", "owner", "source_ids")}
             for memory in state["long_term_memory"]
         ]
+    if not query and "displayed_items" in visible:
+        from agent_simulation.agents.context.customer_evidence import response_evidence
+        response_evidence(visible)
     return visible

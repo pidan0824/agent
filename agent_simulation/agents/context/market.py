@@ -267,6 +267,10 @@ def load_market_context(context, data, *, simulation=None, simulation_cache=None
     items = [p["item_id"] for p in context["owned_products"]]
     products = {p["item_id"]: p for p in context["owned_products"]}
     context["observed_shop_period"] = shop_period(data, seller, cutoff)
+    from agent_simulation.agents.context.shop_activity import shop_activity
+    activity = shop_activity(data, seller, cutoff, items)
+    for item in items:
+        products[item]["same_shop_activity"] = activity[item]
     context["market_semantics"] = SELLER_DECISION_MARKET_NOTE
     profiles = [product_lookup(item) for item in items] if product_lookup is not None else None
     if simulation is not None and simulation_cache is None:

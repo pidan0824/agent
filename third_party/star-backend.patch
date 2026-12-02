@@ -1,0 +1,55 @@
+--- a/device_inference.py
++++ b/device_inference.py
+@@ -2,21 +2,24 @@
+ import json
+ import time
+ 
+-import jax
+-import numpy as np
+-import optax
+ import random
+-import wandb
+-
+-from mesh_transformer import util
+-from mesh_transformer.checkpoint import read_ckpt
+-from mesh_transformer.sampling import nucleaus_sample
+-from mesh_transformer.transformer_shard import CausalTransformer
+-from smart_open import open as smart_open
+-import transformers
+-import tensorflow_datasets as tfds
+-from mesh_transformer.util import clip_by_global_norm
+-import jsonlines
++
++# Local integration patch: library users supply their inference backend.
++# The original GPT-J/TPU CLI retains all of its original dependencies.
++if __name__ == "__main__":
++    import jax
++    import numpy as np
++    import optax
++    import wandb
++    from mesh_transformer import util
++    from mesh_transformer.checkpoint import read_ckpt
++    from mesh_transformer.sampling import nucleaus_sample
++    from mesh_transformer.transformer_shard import CausalTransformer
++    from smart_open import open as smart_open
++    import transformers
++    import tensorflow_datasets as tfds
++    from mesh_transformer.util import clip_by_global_norm
++    import jsonlines
+ import pprint
+ from tqdm import tqdm
+ 
+@@ -204,9 +207,11 @@
+     network.state = network.move_xmap(network.state, np.zeros(local_shards))
+     return network
+ 
+-def eval_examples(data_examples, few_shot_prompts, few_shot_prompts_hint, direct=False):
++def eval_examples(data_examples, few_shot_prompts, few_shot_prompts_hint, direct=False, *, tokenizer=None):
+     accurate_count = {}
+-    tokenizer = transformers.GPT2TokenizerFast.from_pretrained('gpt2')
++    if tokenizer is None:
++        import transformers
++        tokenizer = transformers.GPT2TokenizerFast.from_pretrained('gpt2')
+ 
+     main_examples, hint_examples = [], []
+     pbar = tqdm(data_examples, smoothing=0)

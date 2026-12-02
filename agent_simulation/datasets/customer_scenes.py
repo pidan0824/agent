@@ -11,9 +11,13 @@ from pathlib import Path
 
 from agent_simulation.data.catalog import Catalog
 from agent_simulation.data.common import require, rows, sha256
-from agent_simulation.datasets.customer_candidate_sampling import SampledCandidateBuilder, CANDIDATE_DEDUPLICATION, INTERACTION_MATCHED, LEGACY_CANDIDATES
+from agent_simulation.datasets.customer_recall import load_recall_policy, validate_recall_policy
+from agent_simulation.datasets.customer_candidate_sampling import SampledCandidateBuilder, CANDIDATE_DEDUPLICATION, INTERACTION_MATCHED, LEGACY_CANDIDATES, EXPOSURE_SHORTLIST, QUERY_SHORTLIST, MIXED_SHORTLIST, QUERY_PROTOCOLS, JOINT_PROTOCOLS
 from agent_simulation.datasets.labels import select_record_ids
 
+
+DEFAULT_SHORTLIST_RELEASE = Path("result/customer-shortlists-v4-20261202")
+JOINT_SCHEMA = "customer-joint-shortlist-scenes-v3"
 
 def prior_prices(catalog, ids, cutoff):
     """One frozen price lookup per request, shared by deduplication and all children."""
@@ -140,7 +144,7 @@ def estimate_interaction_calibration(catalog, fit_cases, *, seed=42, min_items=2
 
 def prepare_scenes(catalog, requests, encoder, *, min_items=2, max_items=12, seed=42,
                    min_history=3, methods=("random", "content", "collaborative"),
-                   candidate_protocol=LEGACY_CANDIDATES, interaction_calibration=None):
+                   candidate_protocol=LEGACY_CANDIDATES, interaction_calibration=None, recall_policy=None):
     require(bool(requests), "Empty request selection")
     cutoffs = [r["response_input"]["history_cutoff_exclusive"] for r in requests]
     interactions = rows(catalog.connection, """
@@ -164,21 +168,22 @@ def prepare_scenes(catalog, requests, encoder, *, min_items=2, max_items=12, see
                     "first_seen_time_index": request["response_input"]["history_cutoff_exclusive"]}
     builder = SampledCandidateBuilder(list(by_id.values()), interactions, encoder,
         min_items=min_items,max_items=max_items,seed=seed,min_history=min_history,methods=methods,
-        fit_cutoff=fit_cutoff, candidate_protocol=candidate_protocol, interaction_calibration=interaction_calibration)
+        fit_cutoff=fit_cutoff, candidate_protocol=candidate_protocol, interaction_calibration=interaction_calibration, recall_policy=recall_policy)
     scenes, skipped = [], []
     expected = {"insufficient_prior_interactions", "empty_available_item_pool",
                 "empty_constructed_list", "insufficient_distractors"}
     for request in requests:
         bundle = {"request": deepcopy(request), "query_enabled": True, "response_scenes": []}
+        joint = candidate_protocol in JOINT_PROTOCOLS
         target = request["response_target"]
         positives = sorted(set(target["clicked_item_ids"]) | set(target["purchased_item_ids"]))
-        prices = prior_prices(catalog,
+        prices = None if joint else prior_prices(catalog,
             [p["item_id"] for p in request["response_input"]["displayed_items"]],
             request["response_input"]["history_cutoff_exclusive"])
-        for item in positives or [None]:
+        for item in [None] if joint else (positives or [None]):
             try:
                 scene = builder.build(request, target_item_id=item, price_observations=prices)
-                bundle["response_scenes"].append(freeze_prices(catalog, scene, prices=prices))
+                bundle["response_scenes"].append(scene if joint else freeze_prices(catalog, scene, prices=prices))
             except ValueError as error:
                 if str(error) not in expected:
                     raise
@@ -234,9 +239,10 @@ def filter_lengths(scenes, tokenizer, limit, *, modes=None, cot_preset="original
 def read_scenes(directory, *, dataset=None, split=None):
     directory=Path(directory)
     manifest=json.loads((directory/"manifest.json").read_text())
-    require(manifest["schema"]=="customer-single-positive-scenes-v2", "Prepare scenes again: single-positive v2 required")
+    require(manifest["schema"] in ("customer-single-positive-scenes-v2", JOINT_SCHEMA), "Unknown scene schema")
     protocol = manifest.get("candidate_protocol_version", LEGACY_CANDIDATES)
-    require(protocol in (LEGACY_CANDIDATES, INTERACTION_MATCHED), "Unknown scene candidate protocol")
+    require(protocol in (LEGACY_CANDIDATES, INTERACTION_MATCHED, *JOINT_PROTOCOLS), "Unknown scene candidate protocol")
+    require((protocol in JOINT_PROTOCOLS) == (manifest["schema"] == JOINT_SCHEMA), "Scene schema/protocol mismatch")
     deduplication = manifest.get("candidate_deduplication")
     require(deduplication in (None, CANDIDATE_DEDUPLICATION), "Unknown candidate deduplication policy")
     if dataset is not None:
@@ -254,7 +260,7 @@ def read_scenes(directory, *, dataset=None, split=None):
         require(source["assigned_split"] == manifest["split"], "Source request split differs")
         positives = set(source["response_target"]["clicked_item_ids"]) | set(source["response_target"]["purchased_item_ids"])
         for child in bundle["response_scenes"]:
-            if protocol == INTERACTION_MATCHED:
+            if protocol in (INTERACTION_MATCHED, *JOINT_PROTOCOLS):
                 require(child["candidate"].get("candidate_protocol_version") == protocol,
                         "Child interaction protocol differs from scene manifest")
             if deduplication is not None:
@@ -263,6 +269,38 @@ def read_scenes(directory, *, dataset=None, split=None):
             require(child["request"]["session_id"] == source["session_id"], "Mixed source request")
             require(child["request"]["assigned_split"] == source["assigned_split"], "Child request crosses dataset splits")
             require(child["candidate"]["source_request_id"] == source["session_id"], "Mixed candidate source request")
+            inp = child["request"]["response_input"]
+            ids = child["candidate"]["candidate_item_ids"]
+            require(ids and len(ids) == len(set(ids)) and ids == [p["item_id"] for p in inp["displayed_items"]],
+                    "Invalid candidate IDs/order")
+            require(set(ids) <= {p["item_id"] for p in source["response_input"]["displayed_items"]}, "Unexposed candidate")
+            require(child["request"]["query_input"] == source["query_input"], "Query input changed")
+            if protocol in JOINT_PROTOCOLS:
+                require(len(bundle["response_scenes"]) == 1 and inp.get("response_action_mode") == "multi_item",
+                        "Joint shortlist must preserve one parent action")
+                require(child["request"]["response_target"] == source["response_target"] and positives <= set(ids),
+                        "Lost joint action")
+                require(child["candidate"]["source_response_target"] == source["response_target"], "Source action differs")
+                if protocol in QUERY_PROTOCOLS:
+                    require(inp.get('candidate_view') == {'kind': 'sampled_recorded_exposures',
+                        'source_item_count': len(source['response_input']['displayed_items'])}, 'Invalid sampled-view scope')
+                if protocol == MIXED_SHORTLIST:
+                    mix = child['candidate']['recall_mixture']
+                    normalized = validate_recall_policy({'route_weights': mix['route_weights']})
+                    require(all(abs(normalized['route_weights'][k] - mix['route_weights'][k]) < 1e-12 for k in normalized['route_weights']), 'Unnormalized recall mixture')
+                    require(mix['algorithm'] == 'smooth-weighted-round-robin-v1', 'Unknown recall merge')
+                    attribution = mix['selected_negatives']
+                    require(len(attribution) == len(set(ids)-positives)
+                        and {row['item_id'] for row in attribution} == set(ids)-positives
+                        and all(mix['route_weights'].get(row['route'], 0) > 0 for row in attribution), 'Invalid recall attribution')
+                prices = {p["item_id"]: p.get("price_raw") for p in source["response_input"]["displayed_items"]}
+                for product in inp["displayed_items"]:
+                    price = prices[product["item_id"]]
+                    valid = type(price) in (int, float) and math.isfinite(price) and price > 0
+                    require(product.get("price_raw") == (price if valid else None)
+                            and product.get("price_observed_time_index") == (inp["history_cutoff_exclusive"] if valid else None),
+                            "Frozen exposure price differs")
+                continue
             child["request"]["response_input"]["response_action_mode"] = "single_item"
             chosen = child["candidate"]["target_item_id"]
             require(chosen in positives if positives else chosen is None, "Invalid split target")
@@ -286,13 +324,14 @@ def main(argv=None):
     p.add_argument("--seed",type=int,default=42)
     p.add_argument("--min-items",type=int,default=2)
     p.add_argument("--max-items",type=int,default=12)
-    p.add_argument("--min-history",type=int,default=3)
-    p.add_argument("--candidate-protocol", choices=[LEGACY_CANDIDATES, INTERACTION_MATCHED], default=LEGACY_CANDIDATES)
+    p.add_argument("--min-history",type=int,default=0)
+    p.add_argument("--candidate-protocol", choices=[LEGACY_CANDIDATES, INTERACTION_MATCHED, *JOINT_PROTOCOLS], default=MIXED_SHORTLIST)
+    p.add_argument("--recall-policy", type=Path, help="Recall route weights JSON; v4 uses configs/customer_shortlists.json by default")
     p.add_argument("--interaction-fit-cases", type=Path,
                    help="Frozen full-exposure cases.jsonl; calibrates from Train fit rows only")
     p.add_argument("--methods",nargs="+",choices=["random","content","collaborative"],default=["random","content","collaborative"])
     p.add_argument("--bge-path",type=Path,default=Path("models/bge-small-zh-v1.5"))
-    p.add_argument("--bge-device",default="cuda",help="Embedding device, e.g. cuda, cuda:1 or cpu; honor CUDA_VISIBLE_DEVICES")
+    p.add_argument("--bge-device",default="cpu",help="Embedding device, e.g. cuda, cuda:1 or cpu; honor CUDA_VISIBLE_DEVICES")
     p.add_argument("--max-input-tokens",type=int,default=0,help="Optional actual-prompt length filter; 0 disables")
     p.add_argument("--tokenizer",type=Path,default=Path("models/Qwen3-32B"))
     p.add_argument("--cot-preset", choices=["original", "lightweight"], default="original",
@@ -307,6 +346,8 @@ def main(argv=None):
     args.history_token_budget = resolve_context_options(
         args.cot_preset, args.modes, args.history_token_budget)["history_token_budget"]
     require(args.count>0 and not args.output.exists(), "Use a positive count and new output directory")
+    require(args.recall_policy is None or args.candidate_protocol == MIXED_SHORTLIST, "Recall policy requires v4")
+    recall_policy = load_recall_policy(args.recall_policy) if args.candidate_protocol == MIXED_SHORTLIST else None
     release=json.loads((args.dataset/"manifest.json").read_text())
     with closing(Catalog(release["catalog"])) as catalog:
         require(sha256(catalog.directory/"manifest.json")==release["catalog_manifest_sha256"], "Catalog changed")
@@ -332,7 +373,7 @@ def main(argv=None):
                 min_items=args.min_items, max_items=args.max_items, min_history=args.min_history)
         scenes,skipped=prepare_scenes(catalog,requests,encoder,min_items=args.min_items,max_items=args.max_items,
             seed=args.seed,min_history=args.min_history,methods=args.methods,
-            candidate_protocol=args.candidate_protocol, interaction_calibration=calibration)
+            candidate_protocol=args.candidate_protocol, interaction_calibration=calibration, recall_policy=recall_policy)
     if args.max_input_tokens:
         from agent_simulation.inference.requests import load_tokenizer
         scenes,length_skipped=filter_lengths(scenes,load_tokenizer(args.tokenizer,local_files_only=True),
@@ -342,7 +383,7 @@ def main(argv=None):
     args.output.mkdir(parents=True)
     (args.output/"scenes.jsonl").write_text("".join(json.dumps(s,ensure_ascii=False,allow_nan=False)+"\n" for s in scenes))
     (args.output/"skipped.jsonl").write_text("".join(json.dumps(s,ensure_ascii=False)+"\n" for s in skipped))
-    manifest={"schema":"customer-single-positive-scenes-v2","dataset":str(args.dataset.resolve()),
+    manifest={"schema":JOINT_SCHEMA if args.candidate_protocol in JOINT_PROTOCOLS else "customer-single-positive-scenes-v2","dataset":str(args.dataset.resolve()),
         "dataset_manifest_sha256":sha256(args.dataset/"manifest.json"),"split":args.split,
         "args":{k:str(v) if isinstance(v,Path) else v for k,v in vars(args).items()},
         "selection_manifest_sha256":sha256(args.selection/"manifest.json") if args.selection else None,
@@ -353,9 +394,10 @@ def main(argv=None):
         "skip_reasons":dict(Counter(s["reason"] for s in skipped)),
         "protocol":"Outcome-conditioned shortlists sampled within recorded exposures, without Query/category gates; not full-exposure evaluation.",
         "candidate_pool":"request_exposures","query_category_filter":False,
-        "candidate_deduplication":CANDIDATE_DEDUPLICATION,
+        "candidate_deduplication":None if args.candidate_protocol in JOINT_PROTOCOLS else CANDIDATE_DEDUPLICATION,
         "candidate_protocol_version":args.candidate_protocol,
         "interaction_calibration":calibration,
+        "recall_policy":recall_policy,
         "query":"Current Query target/exposures remain absent from query_input.",
         "collaborative_fit_cutoff_exclusive":min(r["response_input"]["history_cutoff_exclusive"] for r in requests),
         "author_provenance":json.loads((Path(__file__).parents[1]/"vendor/usermirrorer/PROVENANCE.json").read_text())}
