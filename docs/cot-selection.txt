@@ -1,68 +1,59 @@
-当前入口更新见 docs/current-star-contracts.txt：官方路径仅接受当前记录格式，Seller 默认读取 result/seller-candidates-v2。以下是配额设计及历史实验记录。
+正式 SFT 采样与对照（2026-12-02）
 
-可配置场景比例与信息质量选样（2026-12-02）
+当前采样入口
+  ./agent_simulation/python.sh -m experiments.cot_selection
+默认发布 result/sft-population-v2-20261202；新运行必须使用新输出目录。
+配置为 configs/cot_selection.json，schema=cot-selection-policy-v2。
+旧场景/质量配额配置不再兼容。此前302个父请求、旧Seller候选池和旧评估文件保留作历史实验，均不再是正式默认来源。
 
-服务器项目：/root/autodl-tmp/zhz/llm_simulation/ecommerce-agent-simulation
-默认配置：configs/cot_selection.json
+数据与时间
+  来源：result/lite-full-training-20261126/sft 内完整官方Train标签。
+  固定inclusive区间：fit 1..655707，dev 655708..796215，audit 796216..936724。
+  Customer fit 376320请求；Seller fit 7882112报价。
+  分区先于抽样。Seller前价必须严格早于目标时点，缺失前价/无效标签单独报告。
+  无历史、低信息、未知价格、同一用户的多个真实请求不按信息质量淘汰。
+  父请求按ID唯一；不按标题合并商品，不按相同公开上下文合并不同真实事件。
 
-配置项与当前默认值
-  stages.query.budget / stages.response.budget / stages.seller.budget：各128，可分别修改。
-  stages.query.scenes：cold 15%、history 35%、continuation 50%。这是可见历史形态，不偷看目标查询来判定是否延续。
-  stages.response.scenes：click_only、click_purchase、purchase_only、no_action 各25%。
-  stages.seller.scenes：keep 40%、up 30%、down 30%；other 0 对应未知/混合方向，当前单商品有效报价池没有此类。
-  各 stages.*.quality：rich 50%、usable 35%、limited 15%，三个任务可分别设置。
-  candidate_pool.seller_budget：1050，构建上下文前的 Seller 候选数，方向比例与上面的 Seller 配置共用。
-  parent_cap：每阶段同一父请求至多2条；Seller 对应同商家同商品。
-  actor_cap：每阶段同一用户/商家至多4条。
-  seed：42，控制可复现排序。
-  quality_enabled：true；改为false可关闭质量配额，仍保留场景配额和质量特征审计。
-  shortfall：redistribute，先在同场景内补位，再跨场景补位；leave 则保留缺额。
+抽样
+  fit_budget分别控制Query/Response/Seller父请求数，默认各128。
+  Query为固定自然抽样，不随Response补抽变化。
+  每阶段总数固定，coverage_fraction份额的位置来自覆盖池，其余来自完整fit的均匀无放回抽样。
+  Response覆盖池：有购买或有多个不同商品行动的请求。
+  Seller覆盖池：相对严格前价发生上涨或下降。
+  覆盖池内部仍均匀抽真实父请求，不把四种动作、涨跌方向、价差幅度等再次均分。
+  覆盖池耗尽时回到自然抽样补足，并记录actual/backfill；不重复样本。
+  当前0/10%/20%是预先固定的对照点，不是已验证的最优比例；default=0。
+  seed绑定父请求与时间分区；改变补抽强度不改变开发集成员。
+  质量rich/usable/limited仅作information-diagnostics输出，无配额、无选样权重。
+  不叠加点击/购买正例loss加权；现有训练器按父请求-阶段归一化分批和变体。
 
-权重无需加总为1，会归一化；0表示用户显式停用该格，不参与补位。
-未知字段、负数、NaN、无穷大或全零权重会报错，防止配置拼写错误被悄悄忽略。
-场景与质量两组边际配额联合取整，避免每个小场景独立取整导致质量比例失真。
-选择报告逐阶段记录目标数、实际数、质量补位、场景补位及未填满数量。
-这些默认值是可调的起点，不是经训练效果验证的最优比例。
+冻结与生成
+  ./agent_simulation/python.sh -m experiments.star_curation prepare --output result/YOUR_CONTEXT_SUITE
+默认读当前完整采样release；默认只构造fit/dev，audit的父请求已冻结但不提前生成评估。
+同父请求的训练短列表在所有补抽变体的并集上构造一次，保证候选与公共上下文一致。
+训练Response仍用同query曝光内的联合短列表；全部真实动作保留。
+自然dev/audit使用完整原曝光，超长输入走生产分批；评估必须先合并所有批次再按父请求计分。
+目录包含natural、coverage-0p1、coverage-0p2、dev等独立当前格式release。
+构造中断可用同输出路径恢复raw-requests与parents journal；成功的原始请求不重读，末尾中断半行恢复，短列表缓存原子写入。
+设置/源文件身份变化明确报错；旧工作缓存不迁移。
+Response分批额外预留教师条件指令及动作输出预算，预留量不依赖真实label；相同冻结候选用于direct与CoT。
+capacity_blocked记录带教师条件的CoT容量；动作SFT与直接动作评估检查各自实际使用的输入，不误用该标记删除样本。
+  ./agent_simulation/python.sh -m experiments.star_curation run --release result/YOUR_CONTEXT_SUITE/natural --output tmp/YOUR_RUN --url SERVICE_URL --model MODEL
+  ./agent_simulation/python.sh -m experiments.star_curation export --release result/YOUR_CONTEXT_SUITE/natural --records tmp/YOUR_RUN/records.jsonl --output result/YOUR_COT_SFT
 
-质量分层具体含义
-  rich / usable / limited 是可见信息的丰富程度，不是生成理由的自动合格分。
-  Query：最近3条事件是否有相关主题重复；仅早期重复不自动提升等级，冷启动保留。
-  Response：相关历史、当前属性/价格差异、标题覆盖。仅商家ID不同不算内容差异。
-  Seller：自身报价变化、重复稳定报价、较新且品牌或标题相近的有效报价参照。
-          同品牌或相近标题只是可比性线索，不声称规格/克重必然相同。
-  features 可调整近期事件数、标题覆盖阈值、参照时间窗口及标题相似阈值。
-  默认不会按质量等级硬删低信息样本，也不拿盲测是否猜中label当质量分。
-  label只用于动作场景分层；不进入信息强弱判断或公共决策上下文。
-  相同输入且相同label精确去重；相同输入不同label只标记，不改标签。
-  已有dev/audit/test逐条原样保留；过长fit请求、显式停用格和多样性上限都有记录。
+采样强度SFT对照
+  ./agent_simulation/python.sh -m experiments.sampling_comparison export-actions --suite result/YOUR_CONTEXT_SUITE --output result/YOUR_ACTION_CONTROLS
+这一步导出真实动作SFT，隔离采样因素；不伪称为CoT SFT，也不证明CoT收益。
+Qwen3-32B同底座、相同训练超参/步数/总父请求数，各角色独立LoRA。
+导出时用实际训练编码记录非padding总token、assistant监督token和最大序列长度；父请求等量不代表token等量，本轮不称为严格等算力实验。
+  ./agent_simulation/python.sh -m experiments.sampling_comparison evaluate --release result/YOUR_CONTEXT_SUITE/dev --role customer --url SERVICE_URL --model MODEL --variant natural --training TRAINING_RUN --output result/YOUR_DEV_RUN
+--role seller用于报价；未训练底座使用--variant zero_shot并省略--training。--training指向相应训练目录，记录训练身份；--resume仅恢复同次评估。
+报告：总体动作率偏差、购买请求漏判、多商品召回、完整动作匹配；Seller相对价格误差、误调价率、调价方向召回；失败数与分母显式报告。
+旧分层dev仅作诊断，不替代自然开发集总体效果。
+比较补抽组与自然SFT基线，并保留未训练底座对照；附报始终不行动/始终维持旧价的简单参照，避免将高频空动作或不调价带来的高分误读为能力改善；没有明确改善则保留自然基线，不能宣称某个百分比最优。
+  ./agent_simulation/python.sh -m experiments.sampling_comparison compare --evaluations DEV_RUNS --output result/YOUR_COMPARISON
+固定audit仅在配置冻结后使用，不为选补抽强度反复查看。
 
-使用方式（服务器项目根目录，输出目录需不存在）
-  ./agent_simulation/python.sh -m agent_simulation.datasets.seller_selection --config configs/cot_selection.json --output tmp/YOUR_NEW_SELLER_POOL
-  ./agent_simulation/python.sh -m experiments.cot_selection --release tmp/YOUR_SHARED_RELEASE --config configs/cot_selection.json --output tmp/YOUR_SELECTED_RELEASE
-
-第二个命令输出的release直接接现有官方STaR run/export。
---per-stage 可临时覆盖三个任务预算；--parent-cap、--actor-cap、--seed可覆盖配置。
-Seller旧 --per-stratum 模式作为显式兼容入口保留；默认模式改用配置化预算/方向比例。
-Customer原来的完整Train候选池仍可用现有 --per-scene 调规模；本轮统一配置用于其冻结上下文后的选择。
-2026-12-02补充：Customer prepare默认已切换到 result/customer-shortlists-v4-20261202；召回混合配置为 configs/customer_shortlists.json，冻结短列表与同批四组6.1sol验证见 docs/shortlist-mix.txt。后续场景/质量选样仍使用上面的显式选择命令。
-
-实际验证
-  全量 Seller Train 11,874,348 条 -> 1,050 条：keep 420、up 315、down 315。
-  最终清单：tmp/sample-selection-config-20261202/seller-pool-final/selected.parquet。
-  24项相关unittest通过；检查了整数配额、补位、关闭质量、零权重、标签隔离、历史边界、去重、评估集保留及官方STaR兼容。
-
-6.1sol预览
-  从尚未生成过的24条冻结样本中选12条，Query/Response/Seller各4；与上一批12条没有重合。
-  复用公共上下文，未改label、候选或提示词；4条Seller均属于新候选池。
-  小样本按整数取整：Seller保持2、上涨1、下跌1；Response四种行为各1。
-  Query延续场景候选不足，自动由历史场景补1条，冷启动仍保留1条。
-  采用用户指定gpt-6.1-sol原生子代理生成，经文件桥接进入官方STaR；原生子代理不支持控制API temperature/top_p。
-  12条盲生成、9条label回退：盲测精确命中3条，最终12条动作与完整Train原始label一致。
-  各条只生成一次，不修补输出；官方SFT导出不带label条件。
-  最终解释人工复核：9条核心、1条补充、2条动作监督。此复核不替换官方STaR选择逻辑。
-  reviewed-cot.jsonl保留10条；action-only.jsonl保留2条；generation/sft.jsonl保留官方原始12条。
-  平均输出长度按项目Qwen tokenizer：Query 102.8、Response 149.2、Seller 175.2，最长217；不是6.1计费token数。
-  样本不同，不将3/12与上轮2/12比较为性能提升；本轮验证配置、覆盖和具体解释。
-  未启动全量生成或训练。
-
-审计文件：selected-v2/selection-policy.json、selected-v2/selection-report.json、quality-review.json、completion-check.json。
+只重建已有短列表的辅助入口
+  ./agent_simulation/python.sh -m experiments.freeze_customer_shortlists --base-release EXISTING --output NEW
+此入口要求显式固定父请求，不再暗中从旧预览池挑选或添加cold样本。

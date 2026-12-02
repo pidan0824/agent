@@ -1,141 +1,200 @@
-"""Prepare shared-context CoT releases using the same builders as Agent decisions."""
-
+"""Freeze sampled parents through the production Agent context builders."""
+from collections import defaultdict
 from contextlib import closing
 from copy import deepcopy
 import json
+from pathlib import Path
 
 from agent_simulation.agents.context.requests import PROTOCOL, freeze_request
-from agent_simulation.agents.context.shopping import context
-from agent_simulation.data.catalog import Catalog, DISPLAY_PRICE_SQL
-from agent_simulation.data.common import require, rows, sha256
-from agent_simulation.datasets.samples.seller import seller_sample
+from agent_simulation.data.catalog import Catalog
+from agent_simulation.data.common import require, sha256, canonical_digest, write_json_atomic
+from agent_simulation.data.releases import published_directory, write_rows, write_json
 from agent_simulation.datasets.samples.customer import sample_from_request
+from agent_simulation.datasets.samples.seller import seller_sample
+from agent_simulation.datasets.population_sampling import load_sampling
+from agent_simulation.datasets.customer_scenes import prepare_scenes
+from agent_simulation.datasets.customer_candidate_sampling import MIXED_SHORTLIST
+from agent_simulation.datasets.customer_recall import load_recall_policy
+from agent_simulation.datasets.cot_selection import describe
 from agent_simulation.environment.batching import response_batches
-from agent_simulation.evaluation.shared_context import bind_case, rebuild
+from agent_simulation.evaluation.shared_context import bind_case
+from agent_simulation.evaluation.customer_run import RowJournal,run_lock
 from agent_simulation.evaluation.star_requests import request_for
 from agent_simulation.inference.requests import load_tokenizer, prompt_tokens, input_token_budget
 
 
-def customer_cases(catalog, args, tokenizer, sources, *, partitions=('fit', 'dev'), request_ids=None,
-                   stages=('query', 'response')):
-    """Load validated frozen shortlists through the production context builder."""
-    from agent_simulation.datasets.customer_scenes import read_scenes
-    from agent_simulation.datasets.customer_candidate_sampling import JOINT_PROTOCOLS
-    for partition in partitions:
-        path = args.customer / partition / 'scenes.jsonl'
-        sources[str(path)] = sha256(path)
-        bundles, manifest = read_scenes(path.parent, split='train')
-        if manifest.get('catalog_manifest_sha256') is not None:
-            require(manifest['catalog_manifest_sha256'] == sha256(catalog.directory / 'manifest.json'),
-                    'Frozen shortlist catalog differs')
-        sources[str(path.parent / 'manifest.json')] = sha256(path.parent / 'manifest.json')
-        for bundle in bundles.values():
-            if request_ids is not None and bundle['request']['session_id'] not in request_ids:
-                continue
-            if 'query' in stages and bundle.get('query_enabled', True):
-                raw = bundle['request']
-                sample, _ = sample_from_request(catalog.config.dataset, raw['session_id'], raw,
-                                                stage='query', render=False)
-                case = dict(case_id=f"query:{raw['session_id']}", scene_id=str(raw['session_id']),
-                    role='customer', stage='query', actor_id=sample['input']['profile']['user_id'],
-                    source_request_id=raw['session_id'], source_split='train', partition=partition,
-                    stratum='query', target=sample['target'], source_input=sample['input'],
-                    dataset_manifest_sha256=sources[str(path)])
-                yield bind_case(case, freeze_request(sample['input'], stage='query'))
-            for child in bundle['response_scenes'] if 'response' in stages else []:
-                raw, candidate = child['request'], child['candidate']
-                inp = raw['response_input']
-                if manifest.get('candidate_protocol_version') in JOINT_PROTOCOLS:
-                    products = deepcopy(inp['displayed_items'])
-                else:
-                    # Current display prices come from this request, never from a historical catalog quote.
-                    exposures = rows(catalog.connection, f'''
-                        SELECT o.item_id,{DISPLAY_PRICE_SQL} AS price_raw FROM ranking_observations o
-                        WHERE session_id=? AND time_index=? AND source_split='train'
-                    ''', [raw['session_id'], inp['history_cutoff_exclusive']])
-                    prices = {r['item_id']: r['price_raw'] for r in exposures}
-                    products = [{**deepcopy(p), 'price_raw': prices[p['item_id']],
-                        'price_status': 'observed' if prices[p['item_id']] is not None else 'unknown',
-                        'price_observed_time_index': inp['history_cutoff_exclusive'] if prices[p['item_id']] is not None else None}
-                        for p in inp['displayed_items']]
-                state = context(inp['profile'], inp['short_term_memory']['search_history'],
-                    cutoff=inp['history_cutoff_exclusive'], history_query=inp['query'],
-                    history_products=products, behavioral_summary=inp.get('behavioral_summary'))
-                state.update(query=inp['query'], displayed_items=products,
-                             response_action_mode=inp.get('response_action_mode', 'multi_item'))
-                if 'candidate_view' in inp:
-                    state['candidate_view'] = deepcopy(inp['candidate_view'])
-                batches = response_batches(state, tokenizer, max_output_tokens=args.max_new_tokens, response_style="cot")
-                for i, (batch, messages) in enumerate(batches):
-                    ids = [p['item_id'] for p in batch['displayed_items']]
-                    target = {k: [item for item in values if item in ids] for k, values in raw['response_target'].items()}
-                    case_id = 'response:' + candidate['scene_id'] + (f':batch:{i+1}' if len(batches)>1 else '')
-                    case = dict(case_id=case_id, scene_id=candidate['scene_id'], role='customer', stage='response',
-                        actor_id=inp['profile']['user_id'], source_request_id=raw['session_id'], source_split='train',
-                        partition=partition, candidate_item_ids=ids, target=target,
-                        action_match_policy=getattr(args, 'response_match_policy', 'purchase_compatible') if getattr(args, 'engine', 'official') == 'official' else 'exact',
-                        evaluation_protocol=candidate['protocol'],
-                        source_response_target=deepcopy(candidate['source_response_target']),
-                        candidate_sampling=deepcopy(candidate),
-                        price_policy='Current request exposure prices for every displayed item',
-                        stratum=('click_purchase' if target['clicked_item_ids'] and target['purchased_item_ids'] else
-                                 'click_only' if target['clicked_item_ids'] else 'purchase_only' if target['purchased_item_ids'] else 'no_action'),
-                        dataset_manifest_sha256=sources[str(path)], source_input=batch)
-                    yield bind_case(case, freeze_request(batch, stage='response', messages=messages))
+def teacher_input_reserve(tokenizer, max_new_tokens):
+    """Reserve the private instruction plus an action bounded by the output budget.
+
+    The reserve uses public configuration, never the observed label, so batch
+    membership cannot encode the number of actual clicks or purchases.
+    """
+    from agent_simulation.agents.prompts.rationale import conditioned_instruction
+    appendix={'role':'user','content':conditioned_instruction('{}','response')}
+    return len(prompt_tokens([appendix],[],tokenizer))+max_new_tokens
+
+
+def customer_parent_cases(catalog, raw, *, stage, partition, tokenizer, max_new_tokens,
+                          source_hash, candidate=None, response_match_policy='purchase_compatible'):
+    sid=raw['session_id']
+    sample_query,sample_response=sample_from_request(catalog.config.dataset,sid,raw,stage=stage,render=False)
+    sample=sample_query if stage=='query' else sample_response
+    state=sample['input']
+    common=dict(role='customer',stage=stage,actor_id=state['profile']['user_id'],source_request_id=sid,
+                source_split='train',partition=partition,dataset_manifest_sha256=source_hash,
+                history_cutoff_exclusive=state['history_cutoff_exclusive'])
+    if stage=='query':
+        case=dict(common,case_id=f'query:{sid}',scene_id=str(sid),stratum='query',
+                  target=sample['target'],source_input=state)
+        return [bind_case(case,freeze_request(state,stage='query'))]
+    state['response_action_mode']='multi_item'
+    full_target=deepcopy(raw['response_target'])
+    batches=response_batches(state,tokenizer,max_output_tokens=max_new_tokens,response_style='cot',
+                             reserved_input_tokens=teacher_input_reserve(tokenizer,max_new_tokens))
+    result=[]
+    for i,(batch,messages) in enumerate(batches):
+        ids=[p['item_id'] for p in batch['displayed_items']]
+        target={k:[item for item in v if item in ids] for k,v in full_target.items()}
+        scene=(candidate['scene_id'] if candidate else f'{sid}:full')
+        case_id='response:'+scene+(f':batch:{i+1}' if len(batches)>1 else '')
+        case=dict(common,case_id=case_id,scene_id=scene,candidate_item_ids=ids,target=target,
+                  source_response_target=full_target,source_input=batch,action_match_policy=response_match_policy,
+                  evaluation_protocol=candidate['protocol'] if candidate else 'full_recorded_exposures',
+                  price_policy='Current request exposure prices',batch_index=i,batch_count=len(batches),
+                  stratum=('click_purchase' if target['clicked_item_ids'] and target['purchased_item_ids'] else
+                           'click_only' if target['clicked_item_ids'] else 'purchase_only' if target['purchased_item_ids'] else 'no_action'))
+        if candidate is not None:
+            case['candidate_sampling']=deepcopy(candidate)
+        result.append(bind_case(case,freeze_request(batch,stage='response',messages=messages)))
+    recovered={k:{x for c in result for x in c['target'][k]} for k in full_target}
+    require(all(recovered[k]==set(full_target[k]) for k in full_target),'Batching lost observed actions')
+    require(len([x for c in result for x in c['candidate_item_ids']])==len(state['displayed_items']),
+            'Batching lost or duplicated candidates')
+    return result
+
+
+def seller_parent_case(catalog, row, source_hash):
+    sample=seller_sample(catalog,row['actor_id'],row['item_id'],row['history_cutoff_exclusive'])
+    target={'prices':[{'item_id':row['item_id'],'price_raw':row['target_price_raw']}]}
+    require(sample['target']==target,'Seller frozen parent target differs from catalog')
+    case=dict(case_id=f"seller:{row['actor_id']}:{row['item_id']}:{row['history_cutoff_exclusive']}",
+              role='seller',stage='seller',actor_id=row['actor_id'],source_request_id=row['parent_id'],
+              source_split='train',partition=row['partition'],stratum=row['scene'],target=target,
+              history_cutoff_exclusive=row['history_cutoff_exclusive'],
+              previous_prices={str(row['item_id']):row['previous_price_raw']},
+              source_input=sample['input'],dataset_manifest_sha256=source_hash)
+    return bind_case(case,freeze_request(sample['input'],stage='seller'))
 
 
 def prepare_shared(args):
-    from agent_simulation.data.releases import read_rows, write_rows, write_json, published_directory
-    tokenizer = load_tokenizer(args.tokenizer, local_files_only=True)
-    cases, sources, sizes = [], {}, []
-    with published_directory(args.output) as out:
-        with closing(Catalog(args.catalog)) as catalog:
-            cases.extend(customer_cases(catalog, args, tokenizer, sources))
-            from agent_simulation.datasets.seller_selection import candidate_cases
-            for name in ("manifest.json", "selected.parquet"):
-                source = args.seller_pool / name
-                sources[str(source)] = sha256(source)
-            sellers = candidate_cases(args.seller_pool, sha256(args.catalog / "manifest.json"))
-            sources[str(args.seller_evaluation)] = sha256(args.seller_evaluation)
-            heldout = read_rows(args.seller_evaluation)
-            require(all(c["partition"] in ("dev", "audit", "test") for c in heldout),
-                    "Seller evaluation source must contain heldout cases only")
-            reserved = {c["case_id"] for c in heldout}
-            sellers = [c for c in sellers if c["case_id"] not in reserved] + heldout
-            for raw in sellers:
-                item = raw['target']['prices'][0]['item_id']
-                cutoff = raw['history_cutoff_exclusive']
-                sample = seller_sample(catalog, raw['actor_id'], item, cutoff)
-                require(sample["target"] == raw["target"], "Seller pool target differs from catalog")
-                case = deepcopy(raw)
-                case.update(stage='seller', source_input=sample['input'])
-                cases.append(bind_case(case, freeze_request(sample['input'], stage='seller')))
-        for case in cases:
-            rebuild(case)
-            sizes.append({'case_id': case['case_id'], 'input_tokens': len(prompt_tokens(
-                case['student_request']['messages'], [], tokenizer)),
-                'conditioned_input_tokens': len(prompt_tokens(request_for(case, 'answer_conditioned')['messages'], [], tokenizer))})
-        blocked = [row['case_id'] for row in sizes if row['conditioned_input_tokens'] >
-                   min(args.context_limit-args.max_new_tokens, input_token_budget(args.max_new_tokens))]
-        write_rows(out/'cases.jsonl', cases)
-        write_rows(out/'input-comparison.jsonl', sizes)
-        fit = [c for c in cases if c['partition']=='fit']
-        from agent_simulation.evaluation.star_official import initial_plan, TEMPERATURE, TOP_P, COMMIT
-        jobs = initial_plan(fit, seed=args.seed)
-        write_rows(out/'blind-plan.jsonl', ({k:v for k,v in j.items() if k!='request'} for j in jobs))
-        manifest = dict(protocol=PROTOCOL, sources=sources, cases_sha256=sha256(out/'cases.jsonl'),
-            engine='official', k=1, fallback_k=1, seed=args.seed,
-            temperature=TEMPERATURE,
-            context_limit=args.context_limit, max_new_tokens=args.max_new_tokens, tokenizer=str(args.tokenizer),
-            training_partition='fit', capacity_blocked=blocked,
-            response_match_policy=args.response_match_policy,
-            history_policy='public Agent context; same frozen final facts for direct and CoT',
-            model_calls=0, training_steps=0)
-        manifest.update(upstream_commit=COMMIT, top_p=TOP_P)
-        write_json(out/'manifest.json', manifest)
-        report = dict(protocol=PROTOCOL, engine='official', cases=len(cases), fit_cases=len(fit),
-                      planned_blind_calls=len(jobs), capacity_blocked=blocked,
-                      seller_fit=sum(c['role']=='seller' for c in fit),
-                      seller_heldout=len(heldout))
-        write_json(out/'report.json', report)
-    print(json.dumps(report, ensure_ascii=False))
+    require(not args.output.exists(),f'Release already exists: {args.output}')
+    groups,sampling=load_sampling(args.sampling_release)
+    policy=sampling['policy']
+    tokenizer=load_tokenizer(args.tokenizer,local_files_only=True)
+    recall=load_recall_policy(args.recall_policy)
+    sources={str(args.sampling_release/'manifest.json'):sha256(args.sampling_release/'manifest.json'),
+             str(args.catalog/'manifest.json'):sha256(args.catalog/'manifest.json')}
+    source_catalog=[digest for path,digest in sampling['sources'].items()
+                    if Path(path).resolve()==(args.catalog/'manifest.json').resolve()]
+    require(source_catalog==[sources[str(args.catalog/'manifest.json')]],'Sampling and context catalogs differ')
+    wanted={name:rows for name,rows in groups.items()
+            if (name in sampling['variants'] and 'fit' in args.partitions) or name in args.partitions}
+    parents={}
+    for rows in wanted.values():
+        for r in rows:
+            parents[(r['stage'],r['parent_id'])]=r
+    identity=dict(sampling_sha256=sources[str(args.sampling_release/'manifest.json')],
+                  catalog_sha256=sources[str(args.catalog/'manifest.json')],
+                  tokenizer=str(args.tokenizer),max_new_tokens=args.max_new_tokens,context_limit=args.context_limit,
+                  response_match_policy=args.response_match_policy,recall=recall,partitions=args.partitions,
+                  code_sha256={p:sha256(Path(p)) for p in (
+                      'experiments/shared_context.py','agent_simulation/datasets/customer_scenes.py',
+                      'agent_simulation/agents/prompts/rationale.py','agent_simulation/environment/batching.py')})
+    work=args.output.with_name(args.output.name+'.work');work.mkdir(parents=True,exist_ok=True)
+    if (work/'identity.json').exists():
+        require(json.loads((work/'identity.json').read_text())==identity,'Context work settings changed; use a new output')
+    else:write_json(work/'identity.json',identity)
+    with run_lock(work),closing(RowJournal(work/'parents.jsonl')) as journal, \
+         closing(RowJournal(work/'raw-requests.jsonl')) as raw_journal,closing(Catalog(args.catalog)) as catalog:
+        cached={tuple(record['key']):record['cases'] for record in journal.rows.values()}
+        requests={}
+        request_ids=sorted({pid for stage,pid in parents if stage!='seller'})
+        for pid in request_ids:
+            record=raw_journal.get(pid)
+            if record is None:
+                try:
+                    raw=catalog.request(int(pid),all_prior=True)
+                except Exception as error:
+                    error.add_note(f'Loading Customer parent {pid}')
+                    raise
+                record=dict(task_id=pid,request=raw);raw_journal.append(record)
+            requests[pid]=record['request']
+            if len(requests)%25==0:
+                print(json.dumps(dict(loaded_requests=len(requests),requests=len(request_ids))),flush=True)
+        fit_response={pid:requests[pid] for (stage,pid),row in parents.items()
+                      if stage=='response' and row['partition']=='fit'}
+        shortlists={}
+        shortlist_path=work/'shortlists.json'
+        if fit_response:
+            if shortlist_path.exists():
+                bundles=json.loads(shortlist_path.read_text())
+            else:
+                from agent_simulation.agents.retrieval.bge_encoder import bge_encoder
+                encoder,_=bge_encoder(Path('models/bge-small-zh-v1.5'),device='cpu')
+                # Build the union once: shared parents have identical candidate lists in every variant.
+                bundles,skipped=prepare_scenes(catalog,list(fit_response.values()),encoder,seed=policy['seed'],
+                    min_history=0,candidate_protocol=MIXED_SHORTLIST,recall_policy=recall)
+                require(not skipped and all(len(b['response_scenes'])==1 for b in bundles),'Shortlist construction lost parents')
+                write_json_atomic(shortlist_path,bundles)
+            require({str(b['request']['session_id']) for b in bundles}==set(fit_response),'Shortlist membership changed')
+            shortlists={str(b['request']['session_id']):b['response_scenes'][0] for b in bundles}
+        for key,row in sorted(parents.items()):
+            if key in cached:continue
+            stage,pid=key
+            if stage=='seller':
+                cases=[seller_parent_case(catalog,row,sources[str(args.catalog/'manifest.json')])]
+            else:
+                raw=requests[pid];candidate=None
+                if stage=='response' and row['partition']=='fit':
+                    child=shortlists[pid];raw=child['request'];candidate=child['candidate']
+                cases=customer_parent_cases(catalog,raw,stage=stage,partition=row['partition'],tokenizer=tokenizer,
+                    max_new_tokens=args.max_new_tokens,source_hash=sources[str(args.catalog/'manifest.json')],
+                    candidate=candidate,response_match_policy=args.response_match_policy)
+            cached[key]=cases
+            journal.append(dict(task_id=canonical_digest(key),key=list(key),cases=cases))
+            print(json.dumps(dict(prepared=len(cached),parents=len(parents),stage=stage,partition=row['partition'])),flush=True)
+    with published_directory(args.output) as suite:
+        releases={}
+        for name,rows in wanted.items():
+            cases=[]
+            for row in rows:
+                for original in cached[(row['stage'],row['parent_id'])]:
+                    case=deepcopy(original)
+                    case['sampling_component']=row['sampling_component']
+                    cases.append(case)
+            out=suite/name;out.mkdir()
+            sizes=[dict(case_id=c['case_id'],
+                        input_tokens=len(prompt_tokens(c['student_request']['messages'],[],tokenizer)),
+                        conditioned_input_tokens=len(prompt_tokens(request_for(c,'answer_conditioned')['messages'],[],tokenizer))) for c in cases]
+            limit=min(args.context_limit-args.max_new_tokens,input_token_budget(args.max_new_tokens))
+            blocked=[r['case_id'] for r in sizes if r['conditioned_input_tokens']>limit]
+            # Information diagnostics have no authority to remove or replace parents.
+            diagnostics=[describe(c,policy) for c in cases]
+            write_rows(out/'cases.jsonl',cases);write_rows(out/'input-comparison.jsonl',sizes)
+            write_rows(out/'information-diagnostics.jsonl',diagnostics)
+            write_json(out/'manifest.json',dict(protocol=PROTOCOL,engine='official',sources=sources,
+                cases_sha256=sha256(out/'cases.jsonl'),seed=policy['seed'],max_new_tokens=args.max_new_tokens,
+                context_limit=args.context_limit,tokenizer=str(args.tokenizer),capacity_blocked=blocked,
+                sampling_variant=name,sampling_policy=policy,
+                population_sampling_sha256=sources[str(args.sampling_release/'manifest.json')],
+                parent_budget=len(rows),actual_cases=len(cases),quality_filter=False,
+                response_match_policy=args.response_match_policy,
+                response_conditioning_reserve_tokens=teacher_input_reserve(tokenizer,args.max_new_tokens),
+                heldout_exposure='full recorded exposure; all batches must be merged at parent level',
+                history_policy='strictly prior facts, production Agent builders',model_calls=0,training_steps=0))
+            releases[name]=dict(cases=len(cases),parents=len(rows),capacity_blocked=blocked,
+                                manifest_sha256=sha256(out/'manifest.json'))
+        write_json(suite/'manifest.json',dict(protocol='sampling-context-suite-v1',releases=releases,
+            sampling_release=str(args.sampling_release),sampling_sha256=identity['sampling_sha256'],
+            default_variant=sampling['default_variant'],identity=identity))
+    print(json.dumps(dict(output=str(args.output),releases=releases),ensure_ascii=False))

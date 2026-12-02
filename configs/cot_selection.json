@@ -1,32 +1,47 @@
 {
-  "schema": "cot-selection-policy-v1",
+  "schema": "cot-selection-policy-v2",
   "seed": 42,
-  "parent_cap": 2,
-  "actor_cap": 4,
-  "shortfall": "redistribute",
-  "quality_enabled": true,
-  "candidate_pool": {"seller_budget": 1050},
+  "time_intervals_inclusive": {
+    "fit": [
+      1,
+      655707
+    ],
+    "dev": [
+      655708,
+      796215
+    ],
+    "audit": [
+      796216,
+      936724
+    ]
+  },
+  "fit_budget": {
+    "query": 128,
+    "response": 128,
+    "seller": 128
+  },
+  "evaluation_budget": {
+    "dev": {
+      "query": 128,
+      "response": 256,
+      "seller": 1024
+    },
+    "audit": {
+      "query": 128,
+      "response": 256,
+      "seller": 1024
+    }
+  },
+  "coverage_fractions": [
+    0,
+    0.1,
+    0.2
+  ],
+  "default_coverage_fraction": 0,
   "features": {
     "query_recent_events": 3,
     "minimum_title_coverage": 0.5,
     "reference_max_age": 10000,
     "reference_title_similarity": 0.7
-  },
-  "stages": {
-    "query": {
-      "budget": 128,
-      "scenes": {"cold": 0.15, "history": 0.35, "continuation": 0.5},
-      "quality": {"rich": 0.5, "usable": 0.35, "limited": 0.15}
-    },
-    "response": {
-      "budget": 128,
-      "scenes": {"click_only": 0.25, "click_purchase": 0.25, "purchase_only": 0.25, "no_action": 0.25},
-      "quality": {"rich": 0.5, "usable": 0.35, "limited": 0.15}
-    },
-    "seller": {
-      "budget": 128,
-      "scenes": {"keep": 0.4, "up": 0.3, "down": 0.3, "other": 0.0},
-      "quality": {"rich": 0.5, "usable": 0.35, "limited": 0.15}
-    }
   }
 }

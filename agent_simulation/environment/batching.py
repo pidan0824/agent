@@ -16,13 +16,16 @@ def response_batch_policy():
             "reserved_output_tokens": policy["reserved_output_tokens"]}
 
 
-def response_batches(state, tokenizer, *, max_output_tokens=0, prepared_history=None, response_style="direct"):
+def response_batches(state, tokenizer, *, max_output_tokens=0, prepared_history=None,
+                     response_style="direct", reserved_input_tokens=0):
     """Return direct messages, sizing slices for the actual requested output style."""
     require(response_style in ("direct", "cot"), "Unknown response style")
     require("candidate_batch" not in state, "Response already partitioned")
     items = state["displayed_items"]
     require(len({p["item_id"] for p in items}) == len(items), "Duplicate exposure item")
-    budget = input_token_budget(max_output_tokens)
+    require(type(reserved_input_tokens) is int and reserved_input_tokens >= 0, "Invalid input appendix reserve")
+    budget = input_token_budget(max_output_tokens) - reserved_input_tokens
+    require(budget > 0, "Input appendix reserve exhausts context budget")
     visible = project_customer(state)
     history = prepare_history(visible) if prepared_history is None else prepared_history
     products = {p["item_id"]: p for p in visible["displayed_items"]}

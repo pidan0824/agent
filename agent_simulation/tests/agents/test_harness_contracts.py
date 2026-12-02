@@ -55,6 +55,29 @@ class HarnessContractsTests(unittest.TestCase):
                 self.assertEqual(request["messages"][1:], messages[1:])
         self.assertEqual(state, original)
 
+    def test_teacher_appendix_reserve_preserves_candidates_and_fits_condition(self):
+        import json
+        from experiments.shared_context import teacher_input_reserve
+        from agent_simulation.agents.context.requests import freeze_request
+        from agent_simulation.agents.prompts.rationale import conditioned_instruction
+        state=state_with_two_items()
+        state['response_action_mode']='multi_item'
+        for item in state['displayed_items']:item['item_title']+='轻便透气板鞋'*200
+        tokenizer=TokenizerFixture()
+        plain=response_batches(state,tokenizer,response_style='cot')[0][1]
+        full=freeze_request(state,stage='response',messages=plain,style='cot')['messages']
+        budget=len(capacity.prompt_tokens(full,[],tokenizer))
+        reserve=teacher_input_reserve(tokenizer,512)
+        with patch.dict(capacity._MODEL_POLICY,{'context_limit':budget+2048}):
+            batches=response_batches(state,tokenizer,response_style='cot',reserved_input_tokens=reserve)
+            self.assertEqual(len(batches),2)
+            self.assertEqual([p['item_id'] for b,_ in batches for p in b['displayed_items']],[1,2])
+            for batch,messages in batches:
+                request=freeze_request(batch,stage='response',messages=messages,style='cot')
+                action={'clicked_item_ids':[p['item_id'] for p in batch['displayed_items']],'purchased_item_ids':[]}
+                request['messages'].append({'role':'user','content':conditioned_instruction(json.dumps(action),'response')})
+                self.assertLessEqual(len(capacity.prompt_tokens(request['messages'],[],tokenizer)),budget)
+
     def test_single_item_rejects_multiple_items_from_custom_model(self):
         state = state_with_two_items()
         action = {"clicked_item_ids": [1, 2], "purchased_item_ids": []}
@@ -87,17 +110,17 @@ class HarnessContractsTests(unittest.TestCase):
             (root / "base/fit").mkdir(parents=True)
             (root / "catalog").mkdir()
             for name in ("plan.json", "policy.json", "recall.json", "catalog/manifest.json",
-                         "base/report.json", "base/fit/manifest.json", "base/fit/scenes.jsonl"):
+                         "base/manifest.json", "base/fit/manifest.json", "base/fit/scenes.jsonl"):
                 (root / name).write_text("{}")
             args = SimpleNamespace(plan=root/"plan.json", policy=root/"policy.json",
                 recall_policy=root/"recall.json", catalog=root/"catalog", base_release=root/"base",
                 source=root/"removed-source.jsonl", selection=root/"removed-selection.parquet")
             fingerprints = source_fingerprints(args, ["fit"])
-            self.assertIn(str(root/"base/report.json"), fingerprints)
+            self.assertIn(str(root/"base/manifest.json"), fingerprints)
             self.assertNotIn(str(args.source), fingerprints)
             self.assertNotIn(str(args.selection), fingerprints)
             args.base_release = None
-            with self.assertRaises(FileNotFoundError):
+            with self.assertRaises(ValueError):
                 source_fingerprints(args, ["fit"])
 
 
