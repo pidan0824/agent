@@ -99,7 +99,7 @@ def decision_request(case, style, *, generation_mode="blind"):
         if generation_mode == "blind":
             return request
         require(style != "direct", "Answer conditioning requires a rationale")
-        from agent_simulation.evaluation.star_curation import request_for
+        from agent_simulation.evaluation.star_requests import request_for
         return request_for({**case, "student_request": request}, generation_mode)
     context = case.get("evidence_context", case.get("context", {}))
     request["final_schema"] = constrained_schema(request["final_schema"], context)

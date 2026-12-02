@@ -116,11 +116,7 @@ vllm serve /path/to/Qwen3.5-9B --served-model-name qwen --language-model-only \
 
 Customer 可以按阶段指定服务模型。只训练 Response 时，用 `--customer-query-served-model qwen --customer-response-served-model customer-response`。如果有 Query adapter，把 `qwen` 换成服务注册的 Query adapter 名。阶段参数覆盖 `--customer-served-model` 的角色默认值。
 
-点击/购买评分器是 2026-11-13 专项实验保留的可选仿真对照，默认关闭；只有显式指定对应评分器模型和阈值才启用。当前官方 STaR 生成与筛选不使用这些评分器。
-
-点击评分可作为仿真对照启用。将逐商品 A/B/C/D 评分 adapter 注册为 `customer-click`，vLLM 服务增加 `--logprobs-mode processed_logprobs`，仿真增加 `--customer-click-ranker-served-model customer-click --customer-click-threshold 0.2509831265`。这个阈值来自 Qwen3.5-9B 排序损失实验的校准集。仿真对每条请求合并各批候选分数，在分数过阈值的商品中最多选三件点击，只启用点击评分时，购买仍由 Response 生成。其他评分模型应使用自己的校准阈值。
-
-购买评分可独立启用。将购买专项 adapter 注册为 `customer-purchase`，用 `--customer-purchase-ranker-served-model customer-purchase --customer-purchase-threshold 0.008164389371381513`。此阈值来自 Qwen3.5-9B 购买专项实验的校准集。每条请求在分数过阈值的商品中最多选三件购买，点击由其自身配置决定。两个评分器同时启用时，直接用两组分数生成点击和购买集合。
+Customer 的点击和购买由 Response 模型按当前动作协议直接生成，程序合并各批结果后结算。旧逐商品评分器及阈值覆盖入口已移除。
 
 本地测试覆盖 HTTP 协议、prompt token 保持、JSON Schema、角色路由和失败处理。真实 vLLM 服务上的生成和吞吐量需另行实测。服务模型列表核对不等于远端权重哈希核验，运行报告明确记录此区别。API 依据：[vLLM structured outputs](https://docs.vllm.ai/en/latest/features/structured_outputs/)。
 

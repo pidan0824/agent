@@ -167,9 +167,7 @@ def run(args, *, load_model=None):
     if load_model is None and getattr(args, "inference_backend", "transformers") != "vllm":
         require(all(getattr(args, name, None) is None
                     for name in ("served_model", "customer_served_model", "seller_served_model",
-                                 "customer_query_served_model", "customer_response_served_model",
-                                 "customer_click_ranker_served_model", "customer_click_threshold",
-                                 "customer_purchase_ranker_served_model", "customer_purchase_threshold")),
+                                 "customer_query_served_model", "customer_response_served_model")),
                 "Served model names require --inference-backend vllm")
     require(getattr(args, "initial_memory", None) is None or args.mode == "episode",
             "Initial memory is only used in Episode mode")
@@ -277,8 +275,6 @@ def run(args, *, load_model=None):
         customer_options = None
         if getattr(args, "customer_agentic", False) or getattr(args, "seller_agentic", False):
             from agent_simulation.inference.agentic import AgenticClient, agentic_options
-            require(not getattr(args, "customer_agentic", False) or not getattr(model, "customer_rankers", {}),
-                    "Agentic Customer decisions cannot be combined with post-hoc rankers")
             agentic_tokenizer = load_tokenizer(args.agentic_tokenizer, local_files_only=True)
             agentic_model = model_resources.enter_context(closing(AgenticClient(
                 args.agentic_url, args.agentic_model, agentic_tokenizer,
@@ -352,10 +348,6 @@ def parser():
     from agent_simulation.inference.agentic import add_agentic_arguments
     add_server_arguments(p)
     add_agentic_arguments(p)
-    p.add_argument("--customer-click-ranker-served-model", help="Optional vLLM LoRA for Customer click scoring")
-    p.add_argument("--customer-click-threshold", type=float, help="Calibrated click score cutoff for the ranker")
-    p.add_argument("--customer-purchase-ranker-served-model", help="Optional vLLM LoRA for Customer purchase scoring")
-    p.add_argument("--customer-purchase-threshold", type=float, help="Calibrated purchase score cutoff for the ranker")
     p.add_argument("--catalog", type=Path, required=True)
     p.add_argument("--model", type=Path, required=True,
                    help="Local Qwen checkpoint; with vLLM, the matching local tokenizer directory")

@@ -99,3 +99,19 @@ class HarnessContractsTests(unittest.TestCase):
             args.base_release = None
             with self.assertRaises(FileNotFoundError):
                 source_fingerprints(args, ["fit"])
+
+
+class RemovedScorerEntryTests(unittest.TestCase):
+    def test_removed_scorer_options_fail_explicitly(self):
+        from contextlib import redirect_stderr
+        import io
+        from agent_simulation.simulation.run import parser
+        flags = ("--customer-click-ranker-served-model", "--customer-click-threshold",
+                 "--customer-purchase-ranker-served-model", "--customer-purchase-threshold")
+        for flag in flags:
+            with self.subTest(flag=flag):
+                error = io.StringIO()
+                with redirect_stderr(error), self.assertRaises(SystemExit) as raised:
+                    parser().parse_args(["--catalog", "fixture", "--model", "fixture", "--output", "fixture", "--customers", "7", flag, "old"])
+                self.assertEqual(raised.exception.code, 2)
+                self.assertIn("unrecognized arguments", error.getvalue())

@@ -20,7 +20,6 @@ def rebuild(case):
 
 
 def check_output(case, record):
-    from agent_simulation.evaluation.star_requests import record_prompt_matches
     from agent_simulation.evaluation.star_claims import leakage_hits
     reasons, valid, exact, cited = [], False, False, False
     from agent_simulation.evaluation.star_requests import validate_case, parse_answer

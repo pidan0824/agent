@@ -12,7 +12,7 @@ from pathlib import Path
 import random
 from types import SimpleNamespace
 
-from agent_simulation.agents.schemas import strict_json, validate_arguments
+from agent_simulation.agents.schemas import strict_json
 from agent_simulation.data.common import require
 from agent_simulation.evaluation.star_requests import request_for, parse_answer, validate_case
 from agent_simulation.agents.actions import actions_equal, purchase_compatible_response
