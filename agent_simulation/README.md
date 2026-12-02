@@ -908,3 +908,9 @@ Customer Response 默认使用 `--response-format-weight 0.25`，仅降低固定
 
 
 新的样本选择和权重是新的实验设置。已有按无加权评估损失选优的加权训练不能直接沿用旧的最佳 checkpoint 记录续训。旧Token缓存、训练产物和原候选目录均保留。上述筛选不会调用BGE、上下文模型或Tokenizer；下一步构造时才为保留的监督目标准备上下文。
+
+
+GRPO 的小规模实验入口是 `python -m experiments.grpo_pilot`，可选依赖为 `rl`。
+它使用原版 TRL0.29.1，分别训练 Customer Response 和 Seller，复用冻结上下文与现有动作协议。
+个体动作、需求匹配、群体统计和引用格式分别计分；试验适配器不自动替换默认模型。
+奖励公式、采样差异与本轮负结果见 [GRPO 真实性实验说明](../docs/grpo-realism-pilot.txt)。

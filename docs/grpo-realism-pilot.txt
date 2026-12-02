@@ -1,0 +1,127 @@
+GRPO realism pilot: observed-realism-v2
+
+Algorithm
+Hugging Face TRL0.29.1 GRPOTrainer, unmodified:
+https://github.com/huggingface/trl/tree/v0.29.1
+https://arxiv.org/abs/2402.03300
+This repository supplies domain rewards and a bounded experiment entry, not a replacement optimizer.
+
+Individual observable behavior
+Customer: pooled typed-action F1 over click and purchase IDs, empty/empty=1.
+Extra clicks on correctly purchased items are compatible with the log.
+Missing some actions earns partial credit; adding unrelated items adds false positives.
+Seller: 0.75*exp(-abs(log(predicted/observed))/0.1)+0.25*direction_match,
+averaged across targets. Price scale remains unchanged.
+One logged outcome is an observable training signal, not proof of a unique latent preference.
+
+Intent proxy
+Customer: frozen BGE cosine of current query and selected item titles; average over chosen items.
+It measures topic/use alignment, not psychological intent. No-action receives neutral0.5.
+This weak signal is independent of exact item-label agreement, so plausible alternatives can differ in reward.
+Seller: disabled without observed costs, constraints or objective. Do not infer a profit objective from CoT.
+Query generation is outside this pilot; the existing BGE query metric is a possible later primary reward.
+CoT fluency, length and self-reported intent earn no reward.
+
+Cohort calibration
+Customer moments: action validity, purchase-implied viewing occurrence, purchase occurrence,
+multi-item occurrence, capped item count/4.
+Seller moments: action validity, increase, decrease, capped abs(log(new/previous))/log(2).
+Targets are the mean observed features of exactly the selected fit cohort.
+Anchors are the starting SFT model's four-sample mean for each same cohort member.
+For candidate i, replace only that member's anchor:
+  gain=clip(N*(MSE(anchor_mean,target)-MSE(replaced_mean,target)),-1,1).
+The candidate-specific gain survives GRPO within-prompt centering; a shared bonus would cancel.
+This is a local frozen-anchor surrogate, not an unbiased whole-population objective.
+Before/after cohort MSE is measured separately. Small scene-balanced cohorts do not estimate natural population prevalence.
+
+Reward
+Customer: 0.8*individual +0.1*intent +0.1*cohort_gain -0.05*contract_error.
+Seller:   0.9*individual +0.1*cohort_gain -0.05*contract_error.
+Unparseable JSON, missing/illegal action or nonpositive Seller price: -1.
+Rationale/citation schema mistakes retain their explicit error and a small independent penalty.
+They do not erase a valid action's score or remove it from behavior distributions.
+Runtime acceptance still uses its complete output contract; this scoring separation does not silently relax the harness.
+Original model output, action normalization, action error and contract error are logged.
+No teacher label in prompt, CoT prose judge or STaR fallback during RL.
+
+Optimization and comparison
+Four samples/prompt, centered unscaled advantages, original GRPO loss, clipping0.2.
+KL coefficient0.02 against a frozen copy of the initial SFT adapter; verify reference unchanged.
+Four optimizer steps/role, eight completions/effective batch, revised learning rate1e-6.
+Customer Response and Seller each use8 new fit cases plus8 distinct dev cases.
+Fit parents are absent from the starting SFT data; dev is never used by calibration/reward updates.
+Same stochastic evaluation seeds, temperature0.9, four samples/fit case and two/dev case.
+Output cap1024, full frozen prompts retained. Report EOS, group reward variance and actual adapter delta.
+Optional --baseline-evaluation reuses only initial-policy diagnostic samples after checking
+adapter identity, generation settings and frozen case membership. RL rollouts are always freshly generated.
+
+Why the design was revised
+A memorized-fit probe scored32/32 and was stopped before updates; it supplied no useful behavior contrast.
+The first unseen Customer pilot used5e-6 and zeroed behavior scores on any rationale-schema error.
+It completed4 updates but dev behavior worsened and final-step sampled KL reached78.31.
+Valid-action diagnosis showed that rationale errors had contaminated behavior/population metrics.
+Version2 separates contract penalties, uses independent weak intent shaping, and reduces learning rate.
+These simultaneous changes are an engineering correction, not an ablation proving which change caused any result.
+Version1 source and outputs are preserved under result/grpo-pilot-unseen-20261203/.
+Seller's initial-policy baseline is retained; the version1 Seller run was stopped before its first completed update.
+
+Reproducibility
+Install the rl optional dependencies in a dedicated environment.
+This experiment uses llm_simulation/environments/grpo-packages as an additive dependency directory.
+Existing training packages and other GPU tasks were not modified.
+Run experiments.grpo_pilot with --role customer|seller, --fit, --dev, --model, --init-adapter,
+--output and optional --baseline-evaluation. Each training run requires a new output directory.
+New fit contexts: result/grpo-unseen-fit-20261203/.
+Final experiments: result/grpo-pilot-v2-20261203/{customer,seller}/.
+The experiment emits design, calibration, raw samples, all scored rollouts, TRL state,
+an isolated updated adapter, metrics and explicit failure status.
+
+Before scaling
+Use a representative train-only calibration cohort or known sampling inclusion weights.
+Stratify diagnostics by demand/category, recent activity and seller category rather than imposing one purchase rate.
+Compare individual-only, plus-intent, and plus-cohort with fixed data and dev checks.
+Longer rollouts can cover query transitions, wait/exit, conversion timing and price-change sequences.
+User budget/satisfaction or seller profit rewards require those objectives and accounting to be observed.
+Do not treat a small pilot, a lower training loss or matching marginal rates as proof of realistic agents.
+
+Completed version2 results (higher individual score is better; lower cohort MSE is better)
+                         Fit individual     Dev individual       Dev cohort MSE
+Customer typed-action F1  0.1193 ->0.0771     0.2750 ->0.1917       0.04863 ->0.04941
+Seller price/direction    0.6372 ->0.6735     0.5625 ->0.6242       0.01006 ->0.01743
+Seller dev direction accuracy stayed0.5000; exact price match stayed0.4375.
+Seller dev relative absolute error (invalid outputs assigned1) changed0.17285 ->0.15773.
+Customer dev full-contract pass rate changed0.8125 ->0.6875; Seller remained0.8750.
+Seller fit full-contract pass rate was only3/32 before and after, mostly rationale evidence shapes/references.
+Action validity and full-contract validity are therefore reported separately.
+
+Interpretation
+Customer dev purchase occurrence moved0.125 ->0.25, matching this cohort's observed0.25.
+However, all4 post-update purchase predictions occurred in logged no-purchase scenes.
+Matching a marginal rate is not individual behavioral fidelity.
+Seller's smoother quote score improved while its cohort change distribution became less accurate.
+Only one of32 Customer training rollouts contained a purchase; exploration of rare behavior remains sparse.
+No claim of reliable generalization improvement is supported by this small run.
+The original SFT adapters and default simulation entry remain unchanged.
+
+Actual optimization evidence
+Both roles completed4 optimizer updates /32 fresh on-policy training completions.
+Maximum adapter parameter change: approximately4.01e-6 for both; frozen reference adapters were unchanged.
+Zero-reward-variance groups: Customer12.5%, Seller25%.
+All before/after evaluation outputs and training generations reached EOS; no output-cap truncation.
+Maximum sampled KL: Customer1.809, Seller0.0494. Customer still shows substantial variance.
+
+Sampling boundary
+This pilot uses TRL's regular, unconstrained Transformers generation.
+It does not use the production vLLM JSON-schema constrained sampler.
+Frozen fact inputs and before/after sampling settings are held fixed within the pilot,
+but raw format pass rates must not be compared directly to constrained production inference.
+Rationale schema failures are retained in logs; runtime behavior scores still require the full contract.
+A production rollout integration must preserve sampler/log-prob consistency rather than simply
+adding a decoding mask to generation while training with unrelated unmasked probabilities.
+
+Artifacts
+result/grpo-pilot-v2-20261203/comparison.json
+result/grpo-pilot-v2-20261203/{customer,seller}/{report.json,rollouts.jsonl,adapter/}
+tmp/grpo-pilot-20261203/prepare_unseen.py
+tmp/grpo-pilot-20261203/analyze_v2.py
+Seven focused reward tests passed. GPU1 was released; GPU0's existing job was untouched.
