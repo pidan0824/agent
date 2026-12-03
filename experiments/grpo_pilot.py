@@ -44,35 +44,50 @@ def select_cases(rows, role):
     return selected
 
 
-def generate(model, tokenizer, cases, count, args, phase, intents):
-    """Same seeded stochastic evaluation before/after; complete public prompt only."""
+def generate(model, policy, cases, count, args, phase, intents, *, greedy=False):
+    """Frozen public prompts, Agent grammar; greedy primary and seeded sampling."""
     from transformers import set_seed
     model.eval()
     rows = []
-    for index, case in enumerate(cases):
-        set_seed(args.seed + index)
-        ids = prompt_tokens(case["student_request"]["messages"], [], tokenizer)
-        require(len(ids) + args.max_new_tokens <= 32768, "Prompt would overflow; no silent truncation")
-        inputs = torch.tensor([ids] * count, device="cuda")
-        with torch.inference_mode(), torch.autocast("cuda", dtype=torch.bfloat16):
-            outputs = model.generate(input_ids=inputs, attention_mask=torch.ones_like(inputs),
-                max_new_tokens=args.max_new_tokens, do_sample=True, temperature=args.temperature,
-                top_p=1., top_k=0, use_cache=True, pad_token_id=tokenizer.pad_token_id,
-                eos_token_id=tokenizer.eos_token_id, disable_compile=True)
-        for seq in outputs[:, len(ids):].tolist():
-            text = tokenizer.decode(seq, skip_special_tokens=True)
-            result = score(case, text, intent=intents.get(case["case_id"]), population_weight=0)
-            rows.append(dict(case_id=case["case_id"], phase=phase, text=text,
-                             eos=tokenizer.eos_token_id in seq, **result))
-        print(json.dumps(dict(phase=phase, done=index+1, total=len(cases)), ensure_ascii=False), flush=True)
+    expanded = [case for case in cases for _ in range(count)]
+    for start in range(0, len(expanded), args.eval_batch_size):
+        batch = expanded[start:start + args.eval_batch_size]
+        set_seed(args.seed + start)
+        ids = [prompt_tokens(case["student_request"]["messages"], [], policy.tokenizer) for case in batch]
+        outputs = policy.sample(model, ids, temperature=None if greedy else args.temperature)
+        for case, seq in zip(batch, outputs, strict=True):
+            text = policy.tokenizer.decode(seq, skip_special_tokens=True)
+            result = score(case, text, intent=intents.get(case["case_id"]),
+                           population_weight=0, intent_weight=args.intent_weight)
+            rows.append(dict(case_id=case["case_id"], phase=phase, text=text, token_ids=seq,
+                             eos=policy.tokenizer.eos_token_id in seq, **result))
+        print(json.dumps(dict(phase=phase, done=start+len(batch), total=len(expanded))), flush=True)
     return rows
+
+
+def evaluate(model, policy, fit, dev, args, phase, intents):
+    report = {}
+    for partition, cases in [("fit", fit), ("dev", dev)]:
+        for decoding, count in [("greedy", 1), ("sample", 4 if partition == "fit" else 2)]:
+            name = f"{phase}-{partition}-{decoding}"
+            rows = generate(model, policy, cases, count, args, name, intents,
+                            greedy=decoding == "greedy")
+            (args.output / (name + ".jsonl")).write_text(
+                "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows))
+            report.setdefault(decoding, {})[partition] = {
+                **cohort_report(cases, rows),
+                "eos_rate": float(np.mean([r["eos"] for r in rows])),
+            }
+    write_report(args.output / (phase + "-metrics.json"), report)
+    return report
 
 
 def train(args):
     from datasets import Dataset
     from peft import PeftModel, get_peft_model_state_dict
-    from transformers import set_seed
-    from trl import GRPOConfig, GRPOTrainer
+    from transformers import set_seed, TrainerCallback
+    from trl import GRPOConfig
+    from agent_simulation.training.constrained_grpo import SchemaPolicy, AgentGRPOTrainer
     from agent_simulation.training.run import load_base_model
 
     require(importlib.metadata.version("trl") == "0.29.1", "This entry is tested with TRL0.29.1")
@@ -94,6 +109,21 @@ def train(args):
     require(source["base_config_sha256"] == sha256(args.model/"config.json"), "Base config differs from SFT")
     from agent_simulation.training.trajectory import base_weight_digest, adapter_digest
     require(source["base_weight_sha256"] == base_weight_digest(args.model), "Base weights differ from SFT")
+    require(args.eval_batch_size > 0, "Positive evaluation batch size required")
+    require(args.steps > 0 and all(0 < step <= args.steps for step in args.checkpoint_steps),
+            "Checkpoints must lie within training")
+    reference = json.loads((args.reward_reference / "run_config.json").read_text())
+    reference_design = json.loads((args.reward_reference / "design.json").read_text())
+    require(reference["identity"]["initial_adapter_sha256"] == adapter_digest(args.init_adapter),
+            "Reward reference uses a different initial SFT")
+    require(reference_design["train_ids"] == [c["case_id"] for c in fit]
+            and reference_design["dev_ids"] == [c["case_id"] for c in dev]
+            and reference_design["fit_sha256"] == sha256(args.fit)
+            and reference_design["dev_sha256"] == sha256(args.dev),
+            "Frozen cases differ from reward reference")
+    require(reference_design["weights"] == dict(population=args.population_weight, intent=args.intent_weight)
+            and reference["identity"]["reward_protocol"] == "observed-realism-v2",
+            "Reward configuration changed")
     args.output.mkdir(parents=True)
     identity = {key: source[key] for key in ("role", "model", "base_config_sha256",
                                              "base_weight_sha256", "tokenizer_sha256")}
@@ -108,10 +138,34 @@ def train(args):
         require(len(prompt_tokens(case["student_request"]["messages"], [], tokenizer)) + args.max_new_tokens <= 32768,
                 f"Input capacity exceeded: {case['case_id']}")
     intents = intent_scores(fit+dev)
+    policy = SchemaPolicy(tokenizer, fit+dev, args.max_new_tokens)
+    anchors = defaultdict(list)
+    reference_rows = read_rows(args.reward_reference / "before-fit.jsonl")
+    for row in reference_rows:
+        anchors[row["case_id"]].append(row["action"])
+    require(set(anchors) == {c["case_id"] for c in fit}
+            and all(len(values) == 4 for values in anchors.values()), "Incomplete frozen reward anchors")
+    calibration = CohortCalibration(fit, anchors)
+    require(calibration.report() == json.loads((args.reward_reference / "calibration.json").read_text()),
+            "Frozen calibration changed")
+    # Verify the intent proxy and unchanged reward on actual previous samples.
+    by_id = {c["case_id"]: c for c in fit}
+    for row in reference_rows:
+        now = score(by_id[row["case_id"]], row["text"], intent=intents.get(row["case_id"]),
+                    population_weight=0, intent_weight=args.intent_weight)
+        require(abs(now["reward"] - row["reward"]) < 1e-7, "Reference reward/intent drift")
+    write_report(args.output / "calibration.json", calibration.report())
+    write_report(args.output / "reward_identity.json", dict(
+        code_sha256=sha256(Path("agent_simulation/training/realism_rewards.py")),
+        anchor_sha256=sha256(args.reward_reference / "before-fit.jsonl"),
+        intent_sha256=canonical_digest(intents), reference=str(args.reward_reference)))
     write_report(args.output/"design.json", dict(
         train_ids=[c["case_id"] for c in fit], dev_ids=[c["case_id"] for c in dev],
         fit_sha256=sha256(args.fit), dev_sha256=sha256(args.dev),
-        trainer="huggingface/trl0.29.1 GRPOTrainer", grouped_generations=4,
+        trainer="huggingface/trl0.29.1 GRPOTrainer + Agent grammar probability adapter", grouped_generations=4,
+        decoding="QwenLocal LM Format Enforcer; same legal support for sampling/current/old/reference",
+        evaluation="Primary greedy like default Agent; separate fixed-seed temperature0.9 diagnostic; same batch layout at every checkpoint",
+        checkpoints=args.checkpoint_steps,
         sampling="Fixed scene-balanced pilot cohorts; not representative natural population",
         intent="Independent weak BGE query/title match; neutral0.5 for no action; no CoT prose reward",
         population="Frozen initial-policy cohort; candidate-specific replacement MSE gain",
@@ -120,42 +174,20 @@ def train(args):
     set_seed(args.seed)
     model = load_base_model(SimpleNamespace(model=args.model,dtype="bfloat16"))
     model = PeftModel.from_pretrained(model, args.init_adapter, is_trainable=True, local_files_only=True).to("cuda")
-    before = {}
-    for partition, cases, count in [("fit",fit,4),("dev",dev,2)]:
-        if args.baseline_evaluation:
-            saved = json.loads((args.baseline_evaluation/"run_config.json").read_text())
-            require(saved["identity"]["initial_adapter_sha256"] == identity["initial_adapter_sha256"],
-                    "Cached baseline is from a different starting adapter")
-            require(all(saved["options"][k] == vars(args)[k] for k in ("seed","temperature","max_new_tokens")),
-                    "Cached baseline generation settings differ")
-            design = json.loads((args.baseline_evaluation/"design.json").read_text())
-            require(design[partition+"_ids" if partition=="dev" else "train_ids"] == [c["case_id"] for c in cases]
-                    and design[partition+"_sha256"] == sha256(args.fit if partition=="fit" else args.dev),
-                    "Cached baseline cohort or frozen input changed")
-            by_case = {c["case_id"]:c for c in cases}
-            before[partition] = [{**row, **score(by_case[row["case_id"]],row["text"],
-                intent=intents.get(row["case_id"]), population_weight=0, intent_weight=args.intent_weight)}
-                for row in read_rows(args.baseline_evaluation/f"before-{partition}.jsonl")]
-        else:
-            before[partition] = generate(model,tokenizer,cases,count,args,"before-"+partition,intents)
-        (args.output/("before-"+partition+".jsonl")).write_text("".join(json.dumps(r,ensure_ascii=False)+"\n" for r in before[partition]))
-    anchors = defaultdict(list)
-    for row in before["fit"]: anchors[row["case_id"]].append(row["action"])
-    calibration = CohortCalibration(fit, anchors)
-    write_report(args.output/"calibration.json",calibration.report())
-    by_id = {c["case_id"]:c for c in fit}
+    before = evaluate(model, policy, fit, dev, args, "step-0", intents)
     reward_log = args.output/"rollouts.jsonl"
 
-    def realism_reward(prompts, completions, case_id, trainer_state=None, **kwargs):
+    def realism_reward(prompts, completions, case_id, generated_token_ids, trainer_state=None, **kwargs):
         results = []
         with reward_log.open("a") as log:
-            for key, completion in zip(case_id, completions, strict=True):
+            for key, completion, tokens in zip(case_id, completions, generated_token_ids, strict=True):
                 text = completion if isinstance(completion,str) else completion[-1]["content"]
                 result = score(by_id[key],text,calibration=calibration,intent=intents.get(key),
                                population_weight=args.population_weight,intent_weight=args.intent_weight)
                 results.append(result["reward"])
                 log.write(json.dumps(dict(case_id=key, step=trainer_state.global_step,
-                                          text=text, **result),ensure_ascii=False)+"\n")
+                                          text=text, token_ids=tokens, eos=tokenizer.eos_token_id in tokens,
+                                          **result),ensure_ascii=False)+"\n")
         return results
 
     config = GRPOConfig(output_dir=str(args.output/"trainer"), max_steps=args.steps,
@@ -168,12 +200,23 @@ def train(args):
         logging_steps=1, save_strategy="no", report_to="none", seed=args.seed, data_seed=args.seed,
         chat_template_kwargs={"enable_thinking":False}, generation_kwargs={"use_cache":True},
         mask_truncated_completions=True, disable_dropout=True, remove_unused_columns=False)
-    trainer = GRPOTrainer(model=model,args=config,processing_class=tokenizer,
+    class SaveMilestones(TrainerCallback):
+        def on_step_end(self, args_, state, control, **kwargs):
+            if state.global_step in args.checkpoint_steps:
+                kwargs["model"].save_pretrained(
+                    args.output / f"checkpoint-{state.global_step}", selected_adapters=["default"])
+            write_report(args.output / "status.json", dict(status="training", steps=state.global_step))
+
+    trainer = AgentGRPOTrainer(model=model,args=config,processing_class=tokenizer,
+                          schema_policy=policy, callbacks=[SaveMilestones()],
                           reward_funcs=realism_reward,
                           train_dataset=Dataset.from_list([dict(prompt=c["student_request"]["messages"],case_id=c["case_id"]) for c in fit]))
     model.set_adapter("default")
     initial = {k:v.detach().cpu().clone() for k,v in get_peft_model_state_dict(model,adapter_name="default").items()}
     ref_initial = {k:v.detach().cpu().clone() for k,v in get_peft_model_state_dict(model,adapter_name="ref").items()}
+    # Evaluation RNG must not set the optimization seed implicitly.
+    set_seed(args.seed)
+    model.train()
     result = trainer.train()
     trainer.save_state()
     model.set_adapter("default")
@@ -183,15 +226,21 @@ def train(args):
     require(all(torch.equal(v.detach().cpu(), ref_initial[k]) for k,v in ref_final.items()), "Reference adapter changed")
     model.save_pretrained(args.output/"adapter", selected_adapters=["default"])
     model.gradient_checkpointing_disable()
-    report = dict(training=result.metrics, max_adapter_parameter_delta=changed, frozen_sft_reference_verified=True,
-                  before={p:cohort_report(fit if p=="fit" else dev,r) for p,r in before.items()})
-    for partition,cases,count in [("fit",fit,4),("dev",dev,2)]:
-        rows = generate(model,tokenizer,cases,count,args,"after-"+partition,intents)
-        (args.output/("after-"+partition+".jsonl")).write_text("".join(json.dumps(r,ensure_ascii=False)+"\n" for r in rows))
-        report.setdefault("after",{})[partition] = cohort_report(cases,rows)
-    report["training_logs"] = trainer.state.log_history
-    report["eos_rates"] = {f"{phase}-{partition}": float(np.mean([r["eos"] for r in read_rows(args.output/f"{phase}-{partition}.jsonl")]))
-                           for phase in ("before","after") for partition in ("fit","dev")}
+    write_report(args.output / "status.json", dict(status="evaluating", steps=trainer.state.global_step))
+    report = dict(training=result.metrics, max_adapter_parameter_delta=changed,
+                  frozen_sft_reference_verified=True, before=before,
+                  training_logs=trainer.state.log_history, checkpoints={})
+    # Evaluate saved milestones after optimization, so evaluation cannot perturb
+    # the rollout RNG, data sampler, optimizer or reference adapter.
+    from peft import set_peft_model_state_dict
+    from safetensors.torch import load_file
+    for step in sorted(set([*args.checkpoint_steps, args.steps])):
+        directory = args.output / ("adapter" if step == args.steps else f"checkpoint-{step}")
+        set_peft_model_state_dict(model, load_file(str(directory / "adapter_model.safetensors")),
+                                 adapter_name="default")
+        report["checkpoints"][str(step)] = evaluate(
+            model, policy, fit, dev, args, f"step-{step}", intents)
+    report["after"] = report["checkpoints"][str(args.steps)]
     write_report(args.output/"report.json",report)
     write_report(args.output/"status.json",dict(status="complete",steps=trainer.state.global_step))
     print(json.dumps(report,ensure_ascii=False),flush=True)
@@ -201,14 +250,16 @@ def main():
     p=argparse.ArgumentParser(__doc__)
     for name in ("fit","dev","model","init-adapter","output"): p.add_argument("--"+name,type=Path,required=True)
     p.add_argument("--role",choices=("customer","seller"),required=True)
-    p.add_argument("--steps",type=int,default=4)
+    p.add_argument("--steps",type=int,default=40)
     p.add_argument("--max-new-tokens",type=int,default=1024)
     p.add_argument("--learning-rate",type=float,default=1e-6)
-    p.add_argument("--baseline-evaluation",type=Path)
+    p.add_argument("--reward-reference",type=Path,required=True)
+    p.add_argument("--checkpoint-steps",type=int,nargs="+",default=[4,16,40])
     p.add_argument("--temperature",type=float,default=.9)
     p.add_argument("--population-weight",type=float,default=.1)
     p.add_argument("--intent-weight",type=float,default=.1)
     p.add_argument("--seed",type=int,default=42)
+    p.add_argument("--eval-batch-size",type=int,default=8)
     args=p.parse_args()
     try: train(args)
     except Exception as error:
