@@ -123,6 +123,34 @@ class ActionGrammarTests(unittest.TestCase):
         self.assertFalse(permits([1, 9]))
 
 
+
+class UnicodeGrammarTests(unittest.TestCase):
+    def test_byte_fallback_does_not_end_open_strings_or_admit_control_characters(self):
+        import torch
+        from agent_simulation.inference.requests import load_tokenizer
+
+        agent = object.__new__(QwenLocal)
+        agent.tokenizer = load_tokenizer(PROJECT_ROOT / "models/Qwen3.5-9B", local_files_only=True)
+        agent.max_new_tokens, agent._grammar_tokenizer = 64, None
+        schema = {"type": "object", "properties": {"query": {"type": "string", "minLength": 1}},
+                  "required": ["query"], "additionalProperties": False}
+        # These characters include byte fallback, supplementary Unicode and emoji.
+        for content in ("长安神骐", "𠮷野家", "🛍️"):
+            grammar = agent._decoding({"json_schema": schema})["prefix_allowed_tokens_fn"]
+            sequence = [0]
+            for token in agent.tokenizer.encode('{"query":"' + content, add_special_tokens=False):
+                self.assertIn(token, grammar(0, torch.tensor(sequence)))
+                sequence.append(token)
+            allowed = grammar(0, torch.tensor(sequence))
+            self.assertNotIn(agent.tokenizer.eos_token_id, allowed)
+            for control in ("\t", "\n", "\r", "\x00"):
+                self.assertNotIn(agent.tokenizer.encode(control, add_special_tokens=False)[0], allowed)
+            for token in agent.tokenizer.encode('"}', add_special_tokens=False):
+                self.assertIn(token, grammar(0, torch.tensor(sequence)))
+                sequence.append(token)
+            self.assertIn(agent.tokenizer.eos_token_id, grammar(0, torch.tensor(sequence)))
+
+
 class DecodingDispatchTests(unittest.TestCase):
     def test_unknown_role_is_not_silently_run_on_base_model(self):
         model = object.__new__(QwenLocal)

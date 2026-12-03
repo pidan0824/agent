@@ -277,6 +277,13 @@ def _string_boundary_tokens(tokenizer_data):
     from lmformatenforcer.tokenizerprefixtree import TokenizerPrefixTreeNode
 
     cache = tokenizer_data.tokenizer_tree.json_freetext_tokens
+    # LMFE excludes raw CR/LF but misses other JSON control characters.
+    clean = type(cache)(tokenizer_data.use_bitmask, tokenizer_data.vocab_size)
+    for token, text, _ in tokenizer_data.regular_tokens:
+        if all(ord(c) >= 32 for c in text):
+            clean.add_token(text, token)
+    clean.freeze()
+    tokenizer_data.tokenizer_tree.json_freetext_tokens = cache = clean
     cached = set(cache.regular_tokens_length_cache.tokens) | set(cache.quote_tokens_length_cache.tokens)
     root = TokenizerPrefixTreeNode()
     for token, text, _ in tokenizer_data.regular_tokens:
@@ -305,15 +312,47 @@ def build_prefix_allowed_tokens_fn(tokenizer_data, parser):
     enforcer = CompleteStringTokens(tokenizer_data, parser)
     if config is not None:
         # LMFE resets the root parser config during construction, including its array limit.
-        parser.config = replace(config, alphabet=tokenizer_data.tokenizer_alphabet)
+        parser.config = replace(config, alphabet=json_unicode_alphabet(tokenizer_data.tokenizer_alphabet))
     return TransformersPrefixAllowedTokensFn(enforcer)
+
+
+
+class JsonUnicodeAlphabet(str):
+    """Finite tokenizer traversal alphabet, with Unicode string membership.
+
+    Byte-fallback tokens can complete a character absent from tokenizer trie
+    roots. LMFE checks that decoded character directly against this alphabet.
+    JSON free text accepts it; enum/pattern parsers retain their own constraints.
+    """
+    def __new__(cls, alphabet, *, quotes=True):
+        obj = super().__new__(cls, alphabet)
+        obj.quotes = quotes
+        return obj
+
+    def __contains__(self, character):
+        return (len(character) == 1 and ord(character) >= 32
+                and not 0xD800 <= ord(character) <= 0xDFFF
+                and (character != '"' or self.quotes))
+
+    def replace(self, old, new, count=-1):
+        return type(self)(super().replace(old, new, count),
+                          quotes=self.quotes and not (old == '"' and new == "" and count != 0))
+
+    def __add__(self, suffix):
+        return type(self)(super().__add__(suffix), quotes=self.quotes or '"' in suffix)
+
+
+@lru_cache(maxsize=2)
+def json_unicode_alphabet(alphabet):
+    return JsonUnicodeAlphabet("".join(c for c in alphabet
+        if ord(c) >= 32 and not 0xD800 <= ord(c) <= 0xDFFF))
 
 
 def action_parser(schema, max_output_tokens, alphabet):
     """Constrain JSON and allow arrays larger than LMFE's default of 20."""
     from lmformatenforcer import CharacterLevelParserConfig, JsonSchemaParser, StringParser
 
-    config = CharacterLevelParserConfig(max_json_array_length=max_output_tokens, alphabet=alphabet)
+    config = CharacterLevelParserConfig(max_json_array_length=max_output_tokens, alphabet=json_unicode_alphabet(alphabet))
     # LMFE cannot enforce empty arrays through maxItems=0; bind empty responses literally.
     if set(schema) == {"const"}:
         parser = StringParser(json.dumps(schema["const"], separators=(",", ":")))
