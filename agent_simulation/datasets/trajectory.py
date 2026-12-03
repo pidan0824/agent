@@ -311,7 +311,8 @@ def read_training_records(path, mode, tokenizer, *, max_length=32768, limit=0,
                                          'chosen_trajectory_id', 'rejected_trajectory_id', 'source_request_id',
                                          'scene_id', 'source_response_target', 'dataset_manifest_sha256',
                                          'response_style', 'action_mode', 'evaluation_protocol', 'sft_objective',
-                                         'comparison_id', 'min_rationale_scenes', 'generation_mode', 'rationale_protocol') if key in row}})
+                                         'comparison_id', 'min_rationale_scenes', 'generation_mode', 'rationale_protocol',
+                                         'supervision_source', 'scenario', 'scenario_provenance') if key in row}})
             if limit and len(records) >= limit:
                 break
     require(bool(records), 'Empty trajectory training release')

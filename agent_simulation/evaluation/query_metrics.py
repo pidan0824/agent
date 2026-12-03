@@ -7,7 +7,26 @@ from agent_simulation.agents.schemas import has_visible_text
 from agent_simulation.agents.retrieval.bge_encoder import bge_encoder
 
 
+def query_action_kind(action):
+    """Search text and runtime control actions occupy distinct metric spaces."""
+    if not isinstance(action, dict):
+        return None
+    if set(action) == {"query"}:
+        return "search" if isinstance(action["query"], str) and has_visible_text(action["query"]) else None
+    if set(action) == {"action"} and action["action"] in ("no_action", "exit"):
+        return action["action"]
+    return None
+
+
 def query_metrics(rows, valid):
+    all_rows = rows
+    valid_ids = {r["sample_id"] for r in valid if query_action_kind(r.get("prediction"))}
+    matches = {r["sample_id"]: int(r["sample_id"] in valid_ids and
+        query_action_kind(r["prediction"]) == query_action_kind(r.get("target"))) for r in rows}
+    controls = [r for r in rows if "action" in (r.get("target") or {})]
+    # Failed search records may omit their target; retain their zero-score mass.
+    rows = [r for r in rows if "action" not in (r.get("target") or {})]
+    valid = [r for r in valid if "query" in (r.get("target") or {}) and query_action_kind(r.get("prediction")) == "search"]
     scores, different = {}, {}
     hits = 0
     for row in valid:
@@ -36,6 +55,11 @@ def query_metrics(rows, valid):
 
     total = math.fsum(scores.values())
     return {
+        "search_requests": len(rows),
+        "control_requests": len(controls),
+        "query_action_kind_accuracy": sum(matches.values()) / len(all_rows) if all_rows else None,
+        "query_control_accuracy": sum(matches[r["sample_id"]] for r in controls) / len(controls) if controls else None,
+        "action_match_by_sample": matches,
         "semantic_similarity_mean_valid_only": total / len(valid) if valid else None,
         "end_to_end_semantic_similarity_mean": total / len(rows) if rows else None,
         "semantic_similarity_encoder": encoder_id,

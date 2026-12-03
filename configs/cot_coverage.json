@@ -1,0 +1,117 @@
+{
+  "seed": 42,
+  "additional_scenes": {
+    "response": {
+      "purchase_only": 3,
+      "click_purchase": 3,
+      "multi_item": 6
+    },
+    "seller": {
+      "keep": 2,
+      "up": 4,
+      "down": 4
+    }
+  },
+  "exclude_releases": [
+    "result/grpo-unseen-fit-20261203"
+  ],
+  "runtime_query_scenarios": [
+    {
+      "id": "clipboard_open",
+      "action": "no_action",
+      "query": "A4可立式板夹",
+      "clicked_items": [
+        {
+          "item_id": 900001,
+          "item_title": "A4平板书写板夹",
+          "price_raw": 250
+        }
+      ],
+      "purchased_items": [],
+      "progress": "这轮需要能立在桌面的A4板夹，刚看的款式都是平板，需求还未满足；打算待下一轮商品更新后再比较。"
+    },
+    {
+      "id": "clipboard_complete",
+      "action": "exit",
+      "query": "A4可立式板夹",
+      "clicked_items": [
+        {
+          "item_id": 900002,
+          "item_title": "A4可立式加厚板夹",
+          "price_raw": 560
+        }
+      ],
+      "purchased_items": [
+        {
+          "item_id": 900002,
+          "item_title": "A4可立式加厚板夹",
+          "price_raw": 560
+        }
+      ],
+      "progress": "这轮只需一件能立在桌面的A4板夹，刚买的可立式款已经满足这项采购，当前没有其他采购项。"
+    },
+    {
+      "id": "fishing_partial",
+      "action": "no_action",
+      "query": "野钓浮漂",
+      "clicked_items": [
+        {
+          "item_id": 900003,
+          "item_title": "夜钓电子浮漂",
+          "price_raw": 900
+        }
+      ],
+      "purchased_items": [],
+      "progress": "本轮已经备好鱼饵，还需要一支日间野钓浮漂。刚看的电子漂用途不合适，准备等下一轮新款展示后再看。"
+    },
+    {
+      "id": "fishing_cancelled",
+      "action": "exit",
+      "query": "野钓浮漂",
+      "clicked_items": [
+        {
+          "item_id": 900003,
+          "item_title": "夜钓电子浮漂",
+          "price_raw": 900
+        }
+      ],
+      "purchased_items": [],
+      "progress": "本轮为一次野钓准备浮漂，行程已取消，刚看的浮漂也没有下单；这轮采购计划随之结束。"
+    },
+    {
+      "id": "shoes_price_wait",
+      "action": "no_action",
+      "query": "防滑雨鞋",
+      "clicked_items": [
+        {
+          "item_id": 900004,
+          "item_title": "低帮防滑雨鞋",
+          "price_raw": 3200
+        }
+      ],
+      "purchased_items": [],
+      "progress": "本轮仍需要防滑雨鞋，合适款当前报价高于计划的2500。已比较完现有款，准备在后续报价更新时再决定。"
+    },
+    {
+      "id": "shoes_complete",
+      "action": "exit",
+      "query": "防滑雨鞋",
+      "clicked_items": [
+        {
+          "item_id": 900005,
+          "item_title": "低帮防滑雨鞋",
+          "price_raw": 2400
+        }
+      ],
+      "purchased_items": [
+        {
+          "item_id": 900005,
+          "item_title": "低帮防滑雨鞋",
+          "price_raw": 2400
+        }
+      ],
+      "progress": "本轮只采购一双防滑雨鞋，刚买到的低帮款符合用途和计划支出，采购清单已完成。"
+    }
+  ],
+  "base_release": "result/cot-coverage-sol61-base44-contexts-20261203"
+}

@@ -1,0 +1,82 @@
+CoT coverage and concise explanations — 2026-12-03
+
+Scope
+The final fit release retains the 44 original cases and adds 22 real fit decisions:
+Response purchase-only3, click-and-purchase3, multi-item6;
+Seller keep2, increase4, decrease4.
+It also adds 6 explicitly authored Query controls:3 wait,3 exit.
+No extra prose-quality filter, negative-rule checklist, or repeated sampling-to-pass was introduced.
+
+Prompt changes
+Customer connects current use, closest candidate differences and relevant experience.
+Evaluation uses one or two sentences, ending in the purchase tradeoff or the specific comparison still underway.
+Seller connects old quote, proposed quote, absolute change and comparable historical/market evidence.
+A short uncertainty field holds the main unresolved pricing factor.
+The public student request remains the decision input; the teacher label appendix is only used on official STaR fallback.
+
+Data semantics
+The 6 Query controls use the production search/wait/exit schema and authored episode progress.
+They are not labels inferred from absent search logs, and they do not estimate natural wait/exit rates.
+supervision_source, scenario and scenario_provenance survive official export and the native SFT reader.
+Observed Query searches still use BGE semantic similarity. Control accuracy and action-kind accuracy are separate.
+The new observed parents exclude the original 44 and current GRPO 16 case identities, using the existing temporal fit pool.
+The original 10 reviewed context snapshots replace matching original cases, rather than becoming duplicated training rows.
+base44-contexts preserves these snapshots; no old records are relabelled to fit new prompts.
+
+Entry points (from server project directory)
+  ./agent_simulation/python.sh -m experiments.cot_coverage --output result/YOUR_NEW_COVERAGE
+Config: configs/cot_coverage.json. base_release supplies existing fit cases; exclude_releases prevents extra-parent reuse;
+additional_scenes controls the extra counts, and runtime_query_scenarios contains transparent authored controls.
+The existing population sampler, within-query shortlist builder, information filter and official STaR adapter are reused.
+Preparation refuses existing output/work directories so failures remain visible and existing releases remain intact.
+
+For a connected teacher endpoint:
+  ./agent_simulation/python.sh -m experiments.star_curation run --release result/YOUR_NEW_COVERAGE --output tmp/YOUR_GENERATION --url SERVICE_URL --model MODEL
+  ./agent_simulation/python.sh -m experiments.star_curation export --release result/YOUR_NEW_COVERAGE --records tmp/YOUR_GENERATION/records.jsonl --output result/YOUR_SFT
+
+This validation used explicitly configured gpt-6.1-sol workers with local request/reply transport.
+The parent alone handled server I/O; workers received no SSH credentials or server access.
+Worker token budgets were advisory; temperature, top_p, seed and API token cap were not controlled.
+Before/after comparisons are small qualitative checks, not a controlled model benchmark.
+The frozen request hashes are checked by the official replay path before any records enter the final export.
+Unchanged Query requests reuse their matching records. Superseded Response/Seller attempts remain diagnostic artifacts only.
+No new SFT weights were trained for this coverage change.
+
+Server artifacts
+  result/cot-coverage-sol61-final-contexts-20261203/
+  result/cot-coverage-sol61-final-data-20261203/
+  result/cot-coverage-sol61-final-data-20261203/validation.json
+  tmp/cot-coverage-sol61-20261203/final-records.jsonl
+  tmp/cot-coverage-sol61-20261203/finalize.py
+  tmp/cot-coverage-sol61-20261203/validate_final.py
+Intermediate preview, refresh47 and response28 releases are retained for comparison, not concatenated as independent samples.
+
+Verified results
+72 unique cases exported: Customer 46 and Seller 26;66 observed,6 authored controls.
+Official STaR selected 21 blind answers and 51 answer-conditioned answers.
+All accepted actions match the configured existing matching policy; these acceptance counts do not establish blind prediction improvement.
+No case was removed by the lightweight information filter; no context-capacity block occurred.
+60 targeted tests passed. The actual Qwen3.5-9B tokenizer and native SFT reader loaded both role files at max_length8192.
+All cases retain nonzero action and rationale supervision. Maximum full sequence: Customer 6231, Seller 2879 tokens.
+The output JSON median is155.5 tokens for Customer and207 for Seller.
+
+Paired checks on the same input cases (preview to final)
+17 Response cases: median output206 ->170 tokens.
+13 Seller cases: median output228 ->224 tokens.
+A fixed diagnostic phrase list hits5 ->0 Response cases and2 ->0 Seller cases.
+This is only a redundancy diagnostic, not proof that every qualification disappeared and not a data rejection rule.
+
+Manual checks
+Fish bait: all three products have click history, so shared familiarity is contextual.
+The explanation now distinguishes1200 牛窝 (青鱼、草鳊打窝用途),
+600 蜂蜜谷麦 and 990 果酸开口鲫; the price/use tradeoff supplies the selection-specific explanation.
+Contact-lens solution:390/60ML versus780/980 alternatives, plus same-price product-category difference.
+Books: repeated search for the same title supports selecting the matching two-volume edition;
+the unresolved signature condition remains specific to the actual search requirement.
+Multi-item scenes describe different clothing pieces, styles or product functions rather than merely reciting IDs.
+Seller folding chair:3790 ->2790, matching seven earlier2790 observations and nearby2690 outdoor-chair references.
+Seller shoes:10800 ->11800, matching three earlier11800 quotes and newer11700/11788 comparable quotes.
+A few weak-reference Seller cases still state specification differences; broad market ranges cannot uniquely determine exact changes.
+These are plausible action-conditioned explanations grounded in visible facts, not verified private motives or causal estimates.
+
+The original SFT/GRPO models and reward settings were not changed by this data work.

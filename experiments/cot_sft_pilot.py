@@ -695,17 +695,22 @@ def comparison(args):
             for stratum in sorted({cases[k]["stratum"] for k in response})}
     queries=[k for k in predictions["sft"] if cases[k]["stage"]=="query"]
     if queries:
-        from agent_simulation.evaluation.query_metrics import query_metrics
-        from agent_simulation.agents.schemas import has_visible_text
-        qvalues={}
+        from agent_simulation.evaluation.query_metrics import query_metrics, query_action_kind
+        search_keys=[k for k in queries if "query" in cases[k]["target"]]
+        control_keys=[k for k in queries if "action" in cases[k]["target"]]
+        qvalues,control_values={},{}
         for name,records in predictions.items():
             rows=[dict(sample_id=k, prediction=records[k].get("prediction"),
                        target=cases[k]["target"], status=records[k]["status"]) for k in queries]
-            valid=[r for r in rows if r["status"]=="ok" and has_visible_text(r["prediction"]["query"])]
+            valid=[r for r in rows if r["status"]=="ok" and query_action_kind(r.get("prediction"))]
             report["invalid"][name]+=sum(r["status"]=="ok" for r in rows)-len(valid)
             metrics=query_metrics(rows,valid)
-            qvalues[name]=[metrics["semantic_similarity_by_sample"][k] for k in queries]
-        report["customer_query_cosine"]=paired(qvalues["zero_shot"],qvalues["sft"])
+            qvalues[name]=[metrics["semantic_similarity_by_sample"][k] for k in search_keys]
+            control_values[name]=[metrics["action_match_by_sample"][k] for k in control_keys]
+        if search_keys:
+            report["customer_query_cosine"]=paired(qvalues["zero_shot"],qvalues["sft"])
+        if control_keys:
+            report["customer_query_control_accuracy"]=paired(control_values["zero_shot"],control_values["sft"])
     seller=[k for k in predictions["sft"] if cases[k]["stage"]=="seller"]
     if seller:
         errors,macro,directions={},{},{}

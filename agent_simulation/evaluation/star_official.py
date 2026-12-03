@@ -164,7 +164,7 @@ def training_rows(cases, selected):
     result = []
     metadata = ("actor_id", "source_request_id", "scene_id", "candidate_item_ids",
                 "dataset_manifest_sha256", "evaluation_protocol", "source_response_target",
-                "candidate_sampling", "price_policy", "context_sha256")
+                "candidate_sampling", "price_policy", "context_sha256", "supervision_source", "scenario", "scenario_provenance")
     for row in selected:
         case = by_id[row["case_id"]]
         result.append({
@@ -221,9 +221,11 @@ def preference_candidates(cases, result):
             rejected_trajectory_id=digest([ENGINE, case['student_request']['messages'], blind['messages'][-1]]),
             chosen_task_id=chosen['task_id'], rejected_task_id=blind['task_id'],
             chosen_generation=deepcopy(chosen['generation']), rejected_generation=deepcopy(blind['generation']),
-            preference_basis='observed_query_wording' if case['stage'] == 'query' else 'observed_action_match',
-            preference_status='semantic_review_needed' if case['stage'] == 'query' else 'action_preference',
-            preference_scope='Same public student prompt; chosen action matches the log. Prose quality is not ranked.',
+            preference_basis=('scenario_control_action' if case.get('supervision_source') == 'synthetic_runtime' else
+                              'observed_query_wording' if case['stage'] == 'query' else 'observed_action_match'),
+            preference_status=('semantic_review_needed' if case['stage'] == 'query' and 'query' in case['target']
+                               else 'action_preference'),
+            preference_scope='Same public student prompt; chosen action matches the recorded supervision target. Prose quality is not ranked.',
         )
         pairs.append(row)
     return pairs

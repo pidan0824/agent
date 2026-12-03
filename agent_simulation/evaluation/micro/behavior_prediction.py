@@ -244,10 +244,10 @@ def summarize(records):
     for stage in ("query", "response", "seller"):
         rows = [r for r in records if r["stage"] == stage]
         if stage == "query":
-            # Resumed reports can contain outputs accepted before this text check.
+            from agent_simulation.evaluation.query_metrics import query_action_kind
             rows = [
-                {**r, "status": "invalid", "error": "Query contains no visible text"}
-                if r["status"] == "ok" and not has_visible_text(r["prediction"]["query"])
+                {**r, "status": "invalid", "error": "Invalid search text or Query control action"}
+                if r["status"] == "ok" and query_action_kind(r.get("prediction")) is None
                 else r for r in rows
             ]
         valid = [r for r in rows if r["status"] == "ok"]

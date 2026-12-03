@@ -56,7 +56,9 @@ def request_for(case, mode):
         )
     elif mode == "answer_conditioned" and request.get("rationale_protocol") == SHARED_VERSION:
         from agent_simulation.agents.prompts.rationale import conditioned_instruction
-        request["messages"].append({"role": "user", "content": conditioned_instruction(encoded(case["target"]), case.get("stage", "response" if case["role"] == "customer" else "seller"))})
+        request["messages"].append({"role": "user", "content": conditioned_instruction(
+            encoded(case["target"]), case.get("stage", "response" if case["role"] == "customer" else "seller"),
+            supervision_source=case.get("supervision_source", "observed_log"))})
     elif mode == "answer_conditioned":
         request["messages"].append(
             {
