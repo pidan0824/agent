@@ -48,7 +48,9 @@ def compare_role(root,role):
                     table.append(dict(step=step,decoding=decoding,partition=part,arm=arm,
                         samples=metrics["samples"],cases=metrics["cases"],
                         individual=metrics["individual_mean"],distance=metrics["population_objective"]["distance"],
-                        valid_rate=metrics["valid_rate"],contract_valid_rate=metrics["contract_valid_rate"],eos_rate=metrics["eos_rate"]))
+                        valid_rate=metrics["valid_rate"],contract_valid_rate=metrics["contract_valid_rate"],eos_rate=metrics["eos_rate"],
+                        normalized_outputs=sum(bool(r["normalizations"]) for r in rows(
+                            paths[arm]/f"step-{step}-{part}-{decoding}.jsonl"))))
     diagnostics={}
     for arm,path in paths.items():
         cohorts=rows(path/"cohorts.jsonl")
