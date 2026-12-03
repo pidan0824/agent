@@ -35,6 +35,7 @@ class MarketEnvironment:
         catalog=None,
         search_config=None,
         search_pipeline=None,
+        active_sellers=None,
     ):
         require(not Path(path).exists(), "Runtime store already exists")
         require(type(top_k) is int and top_k > 0, "Invalid list size")
@@ -60,30 +61,38 @@ class MarketEnvironment:
         require(
             type(history_per_item) is int and history_per_item > 0, "Invalid per-item memory limit"
         )
-        products, active_prices, excluded = {}, {}, []
-        history_by_seller = defaultdict(list)
-        for item in item_ids:
-            # Keep the latest product facts distinct from the last usable quotation.
-            records = data.records(item)
-            price = last_valid_reference(records, data.cutoff)
-            if price is None:
-                excluded.append(item)
-                continue
-            product = data.product(item)
-            products[str(item)] = product
-            history_by_seller[product["seller_id"]].append(records)
-            active_prices[str(item)] = {
-                "price_raw": price["price_raw"],
-                "source": "observed_reference",
-                "time_index": price["time_index"],
-            }
-        require(products, "No market product has a valid observed price before cutoff")
         if catalog is not None:
             require(
                 catalog.config.dataset == data.config.dataset
                 and catalog.config.output.resolve() == data.config.output.resolve(),
                 "Catalog release or business source mismatch",
             )
+            from agent_simulation.data.market_scope import initial_market
+            products, active_prices, excluded = initial_market(catalog, item_ids, data.cutoff)
+        else:
+            products, active_prices, excluded = {}, {}, []
+            for item in item_ids:
+                records = data.records(item)
+                price = last_valid_reference(records, data.cutoff)
+                if price is None:
+                    excluded.append(item)
+                    continue
+                products[str(item)] = data.product(item)
+                active_prices[str(item)] = {
+                    "price_raw": price["price_raw"],
+                    "source": "observed_reference",
+                    "time_index": price["time_index"],
+                }
+        require(products, "No market product has a valid observed price before cutoff")
+        available_sellers = {p["seller_id"] for p in products.values()}
+        active_seller_set = available_sellers if active_sellers is None else set(active_sellers)
+        require(active_seller_set <= available_sellers, "Active seller is absent from market")
+        active_sellers = sorted(active_seller_set)
+        history_by_seller = defaultdict(list)
+        # Background merchants supply products, not thousands of Seller Agent memories.
+        for product in products.values():
+            if product["seller_id"] in active_seller_set:
+                history_by_seller[product["seller_id"]].append(data.records(product["item_id"]))
         customers = {}
         for user, events in customer_histories.items():
             require(type(user) is int and user > 0, "Invalid customer identity")
@@ -128,6 +137,7 @@ class MarketEnvironment:
             "long_term": {},
             "memory_processed": {},
             "initial_seller_memory": seeds,
+            "active_sellers": active_sellers,
             "top_k": top_k,
             "search_config": search_config,
             "products": products,

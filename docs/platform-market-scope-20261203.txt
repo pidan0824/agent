@@ -1,0 +1,63 @@
+平台市场范围修正（2026-12-03）
+
+修正内容
+市场不再由参与模拟的5家店隐式决定。默认列表价值实验读取独立冻结的market.json。
+每次新query仍重新召回20件并排序；候选商品和商家可以随query变化。
+active_sellers只控制Seller Agent调价、初始记忆和Episode调度，
+背景商家仍提供可推荐商品，价格保持初始化时的历史报价。
+Customer-only列表价值实验active_sellers=[]，不创建背景卖家记忆。
+
+本次冻结范围
+来源：已有DPR大索引的69,312个商品ID，不按本轮query或结果挑选商家。
+纳入其中在cutoff=850769之前有有效观测报价的45,811件，
+再并入原5家活跃商店完整商品，合计46,750件、24,236家店。
+这是一份扩大后的实验市场，不是全量6,634,118件商品市场。
+原始索引中23,501件在截点前没有可用报价，未擅自填价或引入未来报价。
+商品事实取截点前最新记录；有效报价单独取最后一个有效观测。
+当前实际市场没有额外初始化排除项，最大报价时间850768。
+客户4990/78430/64512的历史所需商品也全部覆盖，资源合计46,760件。
+
+资源准备
+延用同一DPR/DCNv1/BGE模型，已有向量按商品ID复用。
+仅为缺失的949件补DPR向量，为11,001件补排序标题向量。
+新增编码直接调用已固定提交及源码哈希的KuaiSearch原始脚本。
+本轮全部在CPU准备资源，未调用Qwen/Customer/Seller生成。
+失败构建不发布assets.json；已有输出目录不覆盖。
+市场清单冻结catalog manifest哈希和历史时间截点，运行时检查这两个身份。
+
+运行入口
+默认配置：configs/slate_value_pilot.json
+新资源：result/platform-market-v3-20261203/assets/assets.json
+独立市场：result/platform-market-v3-20261203/assets/market.json
+列表价值入口已移除用cfg.sellers推导市场的路径。
+通用simulation.run入口增加--market-scope；--sellers仅指定活跃Seller，
+并要求其完整已观测商品包含在独立市场中，避免卖家看到残缺店铺。
+通用入口使用本范围时，应同时指定上述--platform-assets和--market-scope。
+不传--market-scope仍为显式选择店铺的局部模拟，不代表平台大市场。
+
+复现资源准备（在项目根目录执行）
+CUDA_VISIBLE_DEVICES='' OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 \
+  ./agent_simulation/python.sh -m agent_simulation.platform.prepare \
+  --base-assets result/official-platform-simulation-20261113/assets.json \
+  --catalog data/kuaisearch/lite/source/catalog \
+  --market-item-ids result/lite-5pct-quality-1k-20261112/platform/dpr-evaluation/corpus_shard_0_ids.npy \
+  --sellers 28519 8484 4509 14542 9463 --customers 4990 78430 64512 \
+  --cutoff 850769 \
+  --doc-encoder result/lite-5pct-quality-1k-20261112/platform/dpr/best/doc_encoder \
+  --output result/<新的资源目录> --batch-size 64 --device cpu
+
+本轮验证
+初始化、召回、排序、Customer历史向量全覆盖。
+独立市场初始化约7.36秒，状态JSON约28.83MB；没有装载全市场商家的业务历史。
+静态query检查：保温杯/儿童玩具/蛋糕/面膜各返回20件候选，分别来自16/19/18/18家店。
+仅检查候选来源，不调用Agent、不写曝光或动作、不推进仿真（simulation_step=0）。
+“蛋糕”查询仍出现名称带“蛋糕”的鞋：这是现有DPR/DCNv1的语义排序噪声，
+不把扩大市场等同于排序质量已经解决，也未加针对样例的过滤规则。
+新增回归覆盖独立市场、历史截点、批量初始化与原逐商品事实一致、
+背景商品可搜索而不生成卖家记忆、Episode只调度活跃Seller、向量商品ID对齐。
+同名.json保存完整候选ID、标题、资源统计和检查结果。
+
+未执行
+未重跑短期/长期策略、未训练DQN或Agent、未修改reward。
+result/slate-dqn-pilot-20261203保留原始5店实验结果，不能当作扩大市场后的结果。
+其冻结config.json和模型仍对应旧市场；新默认配置必须使用新的实验目录。

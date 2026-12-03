@@ -105,7 +105,7 @@ class Episode:
     def step(self):
         state, trace = self.runtime.claim_tick()
         clock = state['clock']
-        sellers = sorted({p["seller_id"] for p in state["products"].values()})
+        sellers = state["active_sellers"]
         customers = sorted(
             int(actor) for actor, customer in state["customers"].items() if not customer.get("exit")
         )

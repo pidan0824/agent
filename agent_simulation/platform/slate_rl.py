@@ -145,6 +145,7 @@ class SlateSession:
             {actor: []},
             top_k=self.top_k,
             catalog=self.catalog,
+            active_sellers=[],
             search_pipeline=self.pipeline,
             search_config=dict(
                 backend="kuaisearch",

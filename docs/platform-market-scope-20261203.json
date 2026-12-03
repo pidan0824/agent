@@ -1,0 +1,189 @@
+{
+  "coverage": {
+    "sellers": [
+      4509,
+      8484,
+      9463,
+      14542,
+      28519
+    ],
+    "market_source_item_count": 69312,
+    "market_source_sha256": "29215647952bc7ee3ab6fe0b5f168fa32ac1c82c2228c3c1441f0cd666c43e1a",
+    "source_items_without_prior_quote": 23501,
+    "customers": [
+      4990,
+      64512,
+      78430
+    ],
+    "cutoff_exclusive": 850769,
+    "market_products": 46750,
+    "customer_history_products": 15,
+    "prepared_products": 46760,
+    "old_recall_missing": 939,
+    "old_ranking_embedding_missing": 11001,
+    "upstream_commit": "88a545d6ada3a9a237e2b231b3321ddb83deb0a2",
+    "source_files": {
+      "recall/dpr/getemb.py": "80bf81e6eafe7e567ac0abf27045b3cbff1b1b51a02ce4cdc5f2d507429a9cbb",
+      "ranking/data/process.py": "3544956e23e2295204e85b0fe632222629d269bba213b080df19852c296f48ba"
+    },
+    "base_manifest_sha256": "5acad65d03d9f58ad0f675ab823ed0f70449e205763987e0bc8fcece29b06b83",
+    "doc_encoder": "/root/autodl-tmp/zhz/llm_simulation/ecommerce-agent-simulation/result/lite-5pct-quality-1k-20261112/platform/dpr/best/doc_encoder",
+    "encoded_recall_products": 949,
+    "encoded_ranking_products": 11001,
+    "recall_missing": 0,
+    "ranking_embedding_missing": 0
+  },
+  "audit": {
+    "market_products": 46750,
+    "market_sellers": 24236,
+    "active_sellers": [],
+    "seller_memories": 0,
+    "excluded": [],
+    "initialization_seconds": 7.363203534856439,
+    "state_json_bytes": 28832860,
+    "price_time_max": 850768,
+    "probes": [
+      {
+        "query": "保温杯",
+        "candidates": 20,
+        "candidate_sellers": 16,
+        "titles": [
+          "A039迪士尼食品级316不锈钢保温杯三饮",
+          "【于清专属】浮球保温杯316不锈钢保温杯600ML水杯婴童成人通用S",
+          "【于清专属】浮球保温杯316不锈钢保温杯600ML水杯婴童成人通用S",
+          "特步保温杯500mL一杯三饮便携水杯时尚大容量不锈钢保温保冷杯",
+          "【最喜欢的保温杯】杯具熊联名双饮专享保温杯520-600ml 1100"
+        ],
+        "item_ids": [
+          1524643,
+          22322,
+          826069,
+          488807,
+          2489880,
+          5480323,
+          48836,
+          4598553,
+          43579,
+          825857,
+          2151,
+          1067043,
+          65234,
+          65107,
+          499836,
+          110356,
+          2798328,
+          64963,
+          668129,
+          65158
+        ],
+        "seconds": 0.2595318406820297
+      },
+      {
+        "query": "儿童玩具",
+        "candidates": 20,
+        "candidate_sellers": 19,
+        "titles": [
+          "超大号儿童遥控坦克汽车玩具可开炮发射水弹越野车男孩玩具车模型",
+          "小汽车拼装积木小型赛车跑车模型男孩5-10岁儿童玩具生日礼物",
+          "儿童玩具8一12小男孩子10岁以上9男生的6黑科技7生日礼物拼装",
+          "2025爆火的玩具新款儿童12岁男童6小学生10以上8子黑科技13男孩生",
+          "无需电池按压回力黄鸭儿童玩具车男孩1-2-3岁宝宝小孩惯性小汽车"
+        ],
+        "item_ids": [
+          775885,
+          5662150,
+          2700132,
+          5667464,
+          17280,
+          3166529,
+          4992471,
+          3166586,
+          2700106,
+          3166534,
+          2511196,
+          2700179,
+          3166556,
+          2426803,
+          2700188,
+          443574,
+          168536,
+          354432,
+          1345505,
+          5667466
+        ],
+        "seconds": 0.210321556776762
+      },
+      {
+        "query": "蛋糕",
+        "candidates": 20,
+        "candidate_sellers": 18,
+        "titles": [
+          "WW【12.9发30个】正宗网红蛋月烧老式糕点五仁蛋黄糕点",
+          "【大宁专属】蛋月烧【80克*15个】五仁蛋黄红枣蛋糕皮老式糕点",
+          "100元两双鞋！小蛋糕lo鞋加喵喵卷制服鞋",
+          "【大个蛋月烧100g/枚】 晋式酥皮蛋糕 多口味传统手工糕点BD",
+          "【JD/顺丰】网红千层蛋糕六拼榴莲芋泥抹茶榛仁动物奶油生日蛋糕"
+        ],
+        "item_ids": [
+          4348241,
+          2656066,
+          20682,
+          179947,
+          610899,
+          4432662,
+          79039,
+          105288,
+          210095,
+          94703,
+          4361065,
+          916206,
+          126024,
+          1010749,
+          40929,
+          1469656,
+          1274801,
+          1250380,
+          575776,
+          264399
+        ],
+        "seconds": 0.21728468500077724
+      },
+      {
+        "query": "面膜",
+        "candidates": 20,
+        "candidate_sellers": 18,
+        "titles": [
+          "稀物集松茸菌菇舒缓面膜女补水保湿修护维稳敏肌滋润贴片面膜正品",
+          "魅弋灵芝多肽补水面膜深层保湿面膜（拍一发十盒）",
+          "【一起优选】TIMEE鲜花面膜10片袋玫瑰VC洋甘菊B5 以花养肤DM",
+          "【球球专属】GLITTER IN VEIN花悦玫瑰精粹面膜",
+          "【4盒20片】其何丽烟酰胺细致补水面膜水润保湿服帖亲肤细腻"
+        ],
+        "item_ids": [
+          224654,
+          2009073,
+          58191,
+          224635,
+          347412,
+          1105611,
+          59905,
+          111962,
+          575340,
+          3536521,
+          4981316,
+          2177370,
+          1107326,
+          1002969,
+          948733,
+          309426,
+          2581108,
+          74311,
+          577006,
+          29858
+        ],
+        "seconds": 0.21678070165216923
+      }
+    ],
+    "simulation_steps": 0
+  }
+}

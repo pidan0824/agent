@@ -11,7 +11,7 @@ import numpy as np
 from agent_simulation.data.catalog import Catalog, DataRepository
 from agent_simulation.data.common import require
 from agent_simulation.platform.pipeline import load_pipeline
-from agent_simulation.platform.prepare import scope
+from agent_simulation.data.market_scope import load_market_scope
 from agent_simulation.platform.slate_rl import SlateSession
 from agent_simulation.platform.slate_metrics import summarize_slates
 from agent_simulation.inference.local.qwen import QwenLocal
@@ -241,9 +241,7 @@ def main():
     with closing(Catalog(cfg["catalog"])) as catalog:
         if args.phase in ("all", "collect", "evaluate"):
             pipeline = load_pipeline(cfg["assets"])
-            _, _, market, _ = scope(
-                catalog, cfg["sellers"], cfg["customers"], cfg["cutoff"]
-            )
+            market = load_market_scope(cfg["market_scope"], catalog, cfg["cutoff"])
             model = QwenLocal(
                 cfg["model"],
                 revision="local",

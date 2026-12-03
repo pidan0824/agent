@@ -96,7 +96,10 @@ seed17，batch32，隐藏层64/64，学习率0.0003，目标网络间隔100次�
 相关问题与方法：https://arxiv.org/abs/2006.04779
 
 运行与审计
-配置：configs/slate_value_pilot.json
+历史实验的准确配置：result/slate-dqn-pilot-20261203/config.json。
+configs/slate_value_pilot.json现已改为独立大市场，见platform-market-scope-20261203.txt；
+下述结果属于旧5店市场，本轮修正范围后没有重跑，不能混用模型或转移数据。
+默认配置：configs/slate_value_pilot.json
 依赖：configs/slate_rl_requirements.txt
 入口：experiments/slate_value_pilot.py
 服务器输出：result/slate-dqn-pilot-20261203/

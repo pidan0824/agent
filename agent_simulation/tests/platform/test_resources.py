@@ -11,7 +11,7 @@ import duckdb
 import numpy as np
 
 from agent_simulation.platform.mmr import EmbeddingMMR
-from agent_simulation.platform.prepare import scope
+from agent_simulation.platform.prepare import merge_vectors, scope
 from agent_simulation.platform.ranking import OfficialRanking
 from agent_simulation.platform.recall import DPRRecall
 
@@ -45,6 +45,35 @@ class AssetScopeTests(unittest.TestCase):
         connection.execute("UPDATE products SET category_level1_id=95 WHERE item_id=2")
         with self.assertRaisesRegex(ValueError, "invalid pretrained category_level1_id"):
             scope(catalog, [10], [7], 50)
+
+    def test_explicit_market_adds_background_shops_without_future_quotes(self):
+        connection = duckdb.connect()
+        self.addCleanup(connection.close)
+        connection.execute("CREATE TABLE seller_history AS SELECT * FROM "
+                           "(VALUES (1,10,1,'observed',10.),(2,20,2,'observed',20.),"
+                           "(3,30,100,'observed',30.),(4,40,2,'invalid_price',NULL)) "
+                           "v(item_id,seller_id,time_index,price_status,price_raw)")
+        connection.execute("CREATE TABLE products AS SELECT item_id,1 AS category_level1_id,"
+                           "2 AS category_level2_id,3 AS category_level3_id FROM seller_history")
+        connection.execute("CREATE TABLE users AS SELECT 7 AS user_id,'F' AS gender,'24-30' AS age_bucket")
+        catalog = SimpleNamespace(connection=connection, customer_history=lambda *a: {
+            "short_term_memory": {"search_history": []}})
+        _, _, market, _ = scope(catalog, [10], [7], 50, {2, 3, 4})
+        self.assertEqual(market, {1, 2})
+        _, _, independent, _ = scope(catalog, [], [7], 50, {1, 2, 3, 4})
+        self.assertEqual(independent, market)
+
+    def test_incremental_vectors_preserve_product_row_identity(self):
+        from tempfile import TemporaryDirectory
+
+        with TemporaryDirectory() as tmp:
+            old, output = Path(tmp) / "old.npy", Path(tmp) / "merged.npy"
+            np.save(old, np.array([[20., 21.], [10., 11.]], dtype=np.float16))
+            merge_vectors([1, 2, 3], old, {2: 0, 1: 1},
+                          np.array([[30., 31.]], dtype=np.float16), {3: 0}, output)
+            np.testing.assert_array_equal(np.load(output), [[10., 11.], [20., 21.], [30., 31.]])
+            with self.assertRaisesRegex(ValueError, "Missing encoded product"):
+                merge_vectors([4], old, {2: 0, 1: 1}, None, {}, output)
 
     def test_preflight_checks_recall_and_history_embeddings(self):
         recall = DPRRecall(None, None, np.ones((1, 2)), [1])

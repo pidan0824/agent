@@ -181,7 +181,7 @@ def warm_initial_memory(path, runtime, seller, customer, initial, args):
         return {"status": "reused"}
 
     updates = {"memory_updates": []}
-    sellers = {p["seller_id"] for p in initial["products"].values()}
+    sellers = initial["active_sellers"]
     seller._update_long_term_memory(updates, [("seller", i) for i in sellers])
     customer._update_long_term_memory(updates, [("customer", int(i)) for i in initial["customers"]])
     if any(u["result"]["status"] == "failed" for u in updates["memory_updates"]):
@@ -290,15 +290,24 @@ def run(args, *, load_model=None):
         )
         data._histories = dict(cache)
         require(len(set(args.customers)) == len(args.customers), "Duplicate customers")
+        market_ids = sorted(cache)
+        market_scope = getattr(args, "market_scope", None)
+        if market_scope is not None:
+            from agent_simulation.data.market_scope import load_market_scope
+            market_ids = load_market_scope(market_scope, catalog, args.cutoff)
+            require(set(cache) <= set(market_ids),
+                    "Market scope omits products of an active seller; prepare the complete shop")
+            report["market_scope_sha256"] = sha256(market_scope)
         runtime = MarketEnvironment.create(
             args.output / "runtime.sqlite",
             data,
-            sorted(cache),
+            market_ids,
             {u: [] for u in args.customers},
             top_k=args.top_k,
             catalog=catalog,
             search_config=search_config,
             search_pipeline=search_pipeline,
+            active_sellers=seller_ids,
         )
         if reward_profile is not None:
             runtime.set_reward_profile(reward_profile)
@@ -310,7 +319,8 @@ def run(args, *, load_model=None):
         write_report(args.output / "initial_state.json", initial)
         report.update(
             products=len(initial["products"]),
-            sellers=sorted({p["seller_id"] for p in initial["products"].values()}),
+            sellers=initial["active_sellers"],
+            market_sellers=len({p["seller_id"] for p in initial["products"].values()}),
             excluded_items_without_initial_price=initial["excluded_items_without_initial_price"],
             customers=args.customers,
             catalog_manifest_sha256=sha256(catalog.directory / "manifest.json"),
@@ -424,6 +434,8 @@ def parser():
         nargs="+",
         help="Register every observed product of each selected shop",
     )
+    p.add_argument("--market-scope", type=Path,
+                   help="Frozen market item IDs independent of active sellers")
     p.add_argument("--customers", type=int, nargs="+", required=True)
     p.add_argument("--cutoff", type=int, default=850769)
     p.add_argument("--top-k", type=int, default=10)

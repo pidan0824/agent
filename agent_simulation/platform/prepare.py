@@ -1,6 +1,6 @@
 """Prepare complete market features using the pinned KuaiSearch encoders.
 
-The scope is whole selected shops before cutoff plus customers' initialized
+The scope is an explicit market plus whole active shops and customers' initialized
 click history. Existing checkpoints are reused; no SKU is removed to fit an index.
 """
 
@@ -26,7 +26,7 @@ UPSTREAM_HASHES = {
 }
 
 
-def scope(catalog, sellers, customers, cutoff):
+def scope(catalog, sellers, customers, cutoff, market_item_ids=None):
     market = rows(
         catalog.connection,
         "SELECT DISTINCT item_id,seller_id FROM seller_history "
@@ -38,6 +38,15 @@ def scope(catalog, sellers, customers, cutoff):
         "A selected shop has no history before cutoff",
     )
     market_ids = {r["item_id"] for r in market}
+    if market_item_ids is not None:
+        eligible = rows(
+            catalog.connection,
+            "SELECT DISTINCT item_id FROM seller_history "
+            "WHERE item_id IN (SELECT unnest(?)) AND time_index<? "
+            "AND price_status='observed' AND isfinite(price_raw) AND price_raw>0",
+            [sorted(market_item_ids), cutoff],
+        )
+        market_ids.update(r["item_id"] for r in eligible)
     history_ids = set()
     for user in customers:
         history = catalog.customer_history(user, cutoff, customer_history_limit(), "test")
@@ -94,8 +103,25 @@ def upstream_module(root, relative, name):
     return module
 
 
+def merge_vectors(ids, old_path, old_index, new_vectors, new_index, output):
+    """Reuse existing rows; missing rows must come from the original encoder."""
+    import numpy as np
+
+    old = np.load(old_path, mmap_mode="r")
+    require(set(ids) <= old_index.keys() | new_index.keys(), "Missing encoded product")
+    result = np.lib.format.open_memmap(
+        output, mode="w+", dtype=old.dtype, shape=(len(ids), old.shape[1])
+    )
+    for row, item in enumerate(ids):
+        result[row] = old[old_index[item]] if item in old_index else new_vectors[new_index[item]]
+    result.flush()
+
+
 def build(args):
     require(args.batch_size > 0 and args.cutoff > 0, "Invalid batch size or cutoff")
+    require(
+        args.sellers or args.market_item_ids is not None, "Specify an independent market or shops"
+    )
     require(not args.output.exists(), "Output exists; choose a new resource directory")
     base = args.base_assets.resolve()
     manifest = json.loads(base.read_text())
@@ -103,22 +129,47 @@ def build(args):
     for field in ASSET_PATH_FIELDS:
         manifest[field] = str((base.parent / manifest[field]).resolve())
     require(args.doc_encoder.is_dir(), "Missing trained DPR document encoder")
+    import numpy as np
+
+    source_ids = (
+        set(map(int, np.load(args.market_item_ids, allow_pickle=False)))
+        if args.market_item_ids is not None
+        else None
+    )
     with closing(Catalog(args.catalog)) as catalog:
-        products, users, market, history = scope(catalog, args.sellers, args.customers, args.cutoff)
+        products, users, market, history = scope(
+            catalog, args.sellers, args.customers, args.cutoff, source_ids
+        )
+        catalog_hash = sha256(catalog.directory / "manifest.json")
     # Both upstream scripts respect these explicit devices.
     if args.device == "cpu":
         os.environ["ACCELERATE_USE_CPU"] = "true"
-    import numpy as np
     from transformers import AutoModel, AutoTokenizer
 
     recall = upstream_module(args.upstream, "recall/dpr/getemb.py", "official_dpr_getemb")
     ranking = upstream_module(args.upstream, "ranking/data/process.py", "official_rank_process")
     ranking.DEVICE = args.device
     ranking.BATCH_SIZE = args.batch_size
-    old_recall = set(map(int, np.load(manifest["recall_item_ids"], allow_pickle=False)))
-    old_index = set(map(int, json.loads(Path(manifest["ranking_embedding_index"]).read_text())))
+    recall_index = {
+        int(item): i
+        for i, item in enumerate(np.load(manifest["recall_item_ids"], allow_pickle=False))
+    }
+    ranking_index = {
+        int(k): v
+        for k, v in json.loads(Path(manifest["ranking_embedding_index"]).read_text()).items()
+    }
+    id_map = json.loads(Path(manifest["item_id_map"]).read_text())
+    require(
+        all(int(k) == v for k, v in id_map.items()),
+        "Incremental preparation requires original product IDs",
+    )
+    old_recall, old_index = set(recall_index), set(ranking_index)
+
     report = dict(
         sellers=sorted(set(args.sellers)),
+        market_source_item_count=len(source_ids) if source_ids is not None else None,
+        market_source_sha256=sha256(args.market_item_ids) if source_ids is not None else None,
+        source_items_without_prior_quote=len(source_ids - market) if source_ids is not None else 0,
         customers=sorted(set(args.customers)),
         cutoff_exclusive=args.cutoff,
         market_products=len(market),
@@ -141,28 +192,90 @@ def build(args):
             (dest / filename).write_text(
                 "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in data)
             )
-        recall.generate_embeddings(
-            SimpleNamespace(
-                pretrained_model_path=str(args.doc_encoder.resolve()),
-                corpus_path=str(dest / "items.jsonl"),
-                num_docs=len(products),
-                encoding_batch_size=args.batch_size,
-                output_dir=str(dest),
+        missing_recall = [p for p in products if p["item_id"] not in recall_index]
+        missing_ranking = [p for p in products if p["item_id"] not in ranking_index]
+        with TemporaryDirectory(prefix="new-vectors-", dir=dest) as fresh_dir:
+            fresh = Path(fresh_dir)
+            new_recall, new_recall_index = None, {}
+            if missing_recall:
+                corpus = fresh / "items.jsonl"
+                corpus.write_text(
+                    "".join(json.dumps(p, ensure_ascii=False) + "\n" for p in missing_recall)
+                )
+                recall.generate_embeddings(
+                    SimpleNamespace(
+                        pretrained_model_path=str(args.doc_encoder.resolve()),
+                        corpus_path=str(corpus),
+                        num_docs=len(missing_recall),
+                        encoding_batch_size=args.batch_size,
+                        output_dir=str(fresh),
+                    )
+                )
+                new_recall = np.load(fresh / "corpus_shard_0.npy", mmap_mode="r")
+                new_recall_index = {
+                    int(i): j
+                    for j, i in enumerate(
+                        np.load(fresh / "corpus_shard_0_ids.npy", allow_pickle=False)
+                    )
+                }
+            ids = [p["item_id"] for p in products]
+            merge_vectors(
+                ids,
+                manifest["recall_vectors"],
+                recall_index,
+                new_recall,
+                new_recall_index,
+                dest / "corpus_shard_0.npy",
             )
+            np.save(dest / "corpus_shard_0_ids.npy", np.array(list(map(str, ids))))
+            new_ranking, new_ranking_index = None, {}
+            if missing_ranking:
+                encoder = manifest["ranking_text_encoder"]
+                tokenizer = AutoTokenizer.from_pretrained(encoder, local_files_only=True)
+                model = (
+                    AutoModel.from_pretrained(encoder, local_files_only=True).to(args.device).eval()
+                )
+                ranking.encode_and_save(
+                    [p["item_title"] for p in missing_ranking],
+                    [p["item_id"] for p in missing_ranking],
+                    tokenizer,
+                    model,
+                    str(fresh / "item_title_emb.npy"),
+                    str(fresh / "item_id2idx.json"),
+                    "Missing market title embeddings",
+                )
+                del model
+                new_ranking = np.load(fresh / "item_title_emb.npy", mmap_mode="r")
+                new_ranking_index = {
+                    int(k): v
+                    for k, v in json.loads((fresh / "item_id2idx.json").read_text()).items()
+                }
+            merge_vectors(
+                ids,
+                manifest["ranking_item_vectors"],
+                ranking_index,
+                new_ranking,
+                new_ranking_index,
+                dest / "item_title_emb.npy",
+            )
+            (dest / "item_id2idx.json").write_text(json.dumps({i: j for j, i in enumerate(ids)}))
+        report.update(
+            encoded_recall_products=len(missing_recall),
+            encoded_ranking_products=len(missing_ranking),
         )
-        encoder = manifest["ranking_text_encoder"]
-        tokenizer = AutoTokenizer.from_pretrained(encoder, local_files_only=True)
-        model = AutoModel.from_pretrained(encoder, local_files_only=True).to(args.device).eval()
-        ranking.encode_and_save(
-            [p["item_title"] for p in products],
-            [p["item_id"] for p in products],
-            tokenizer,
-            model,
-            str(dest / "item_title_emb.npy"),
-            str(dest / "item_id2idx.json"),
-            "Full market title embeddings",
+        (dest / "market.json").write_text(
+            json.dumps(
+                {
+                    "schema": "market-scope-v1",
+                    "cutoff_exclusive": args.cutoff,
+                    "catalog_manifest_sha256": catalog_hash,
+                    "item_ids": sorted(market),
+                    "source": report["market_source_sha256"],
+                },
+                indent=2,
+            )
+            + "\n"
         )
-        del model
         for name, records, key in (
             ("item-map.json", products, "item_id"),
             ("user-map.json", users, "user_id"),
@@ -197,7 +310,18 @@ def parser():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--base-assets", type=Path, required=True)
     p.add_argument("--catalog", type=Path, required=True)
-    p.add_argument("--sellers", type=int, nargs="+", required=True)
+    p.add_argument(
+        "--sellers",
+        type=int,
+        nargs="+",
+        default=[],
+        help="Active shops whose complete observed inventory is included",
+    )
+    p.add_argument(
+        "--market-item-ids",
+        type=Path,
+        help="Independent experimental market source: NumPy product IDs",
+    )
     p.add_argument("--customers", type=int, nargs="+", required=True)
     p.add_argument("--cutoff", type=int, required=True)
     p.add_argument("--doc-encoder", type=Path, required=True)

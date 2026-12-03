@@ -21,6 +21,16 @@ def keep(request, call_id):
 
 
 class EpisodeTests(MarketFixture, unittest.TestCase):
+    def test_only_active_sellers_run_with_background_products_present(self):
+        episode = self.make_episode([keep], [WAIT, WAIT], ticks=1)
+        with self.runtime.store.transaction():
+            state = self.runtime.snapshot()
+            state["active_sellers"] = [10]
+            self.runtime.store.write(state)
+        trace = episode.step()
+        self.assertEqual([run["actor"] for run in trace["sellers"]], [10])
+        self.assertGreater(len({p["seller_id"] for p in self.runtime.snapshot()["products"].values()}), 1)
+
     def test_customer_phases_share_state_without_mutating_it(self):
         response = answer({'clicked_item_ids': [], 'purchased_item_ids': []})
         episode = self.make_episode([keep] * 3, [answer({'query': '水杯'})] * 2 + [response] * 2, ticks=1)

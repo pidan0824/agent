@@ -1,15 +1,8 @@
 {
   "schema": "slate-dqn-pilot-v1",
-  "assets": "result/platform-multiseller-v2-20261203/assets/assets.json",
+  "assets": "result/platform-market-v3-20261203/assets/assets.json",
   "catalog": "data/kuaisearch/lite/source/catalog",
   "model": "models/Qwen3-32B",
-  "sellers": [
-    28519,
-    8484,
-    4509,
-    14542,
-    9463
-  ],
   "customers": [
     4990,
     78430,
@@ -83,5 +76,6 @@
     "fairness": 0.05,
     "relevance": 0.1,
     "value": 0
-  }
+  },
+  "market_scope": "result/platform-market-v3-20261203/assets/market.json"
 }
