@@ -16,12 +16,27 @@ class RewardTests(unittest.TestCase):
             policy_id="test",
             profile="conversion",
             eligible_sellers=[10, 20],
-            weights=dict(click=0.2, purchase=0.6, diversity=0.1, fairness=0.1),
+            candidate_item_ids=[1, 2, 3],
+            candidate_category_ids=[1, 1, 2],
+            diversity=0.5,
+            fairness_applicable=True,
+            fairness_gap_before=1.0,
+            fairness_gap_after=0.5,
+            exposure_budget=1.0,
+            value_scale_raw=60.0,
+            semantic_metric="fixture",
+            weights=dict(
+                click=0.2, purchase=0.6, diversity=0.1, fairness=0.1, relevance=0.0, value=0.0
+            ),
             selected=[
                 dict(
                     item_id=i,
                     seller_id=10 if i < 3 else 20,
-                    rewards=dict(click=0.99, purchase=0.99, diversity=d, fairness=f),
+                    price_raw=i * 10.0,
+                    semantic_relevance=0.8,
+                    category_id=1,
+                    exposure_weight=1 / 3,
+                    marginal_rewards=dict(click=0.99, purchase=0.99, diversity=d, fairness=f),
                     exploration_bonus=100,
                     score=1000,
                 )
@@ -30,9 +45,10 @@ class RewardTests(unittest.TestCase):
         )
         original = deepcopy(decision)
         reward = settled_reward(decision, dict(clicked_item_ids=[3, 1], purchased_item_ids=[2, 1]))
-        self.assertEqual(
-            reward["reward_vector"], dict(click=1.0, purchase=2 / 3, diversity=0.5, fairness=0.5)
-        )
+        for key, value in dict(
+            click=1.0, purchase=2 / 3, diversity=0.5, fairness=0.5, relevance=0.8, value=0.5
+        ).items():
+            self.assertAlmostEqual(reward["reward_vector"][key], value)
         self.assertAlmostEqual(reward["weighted_reward"], 0.7)
         self.assertEqual(
             (reward["clicked_count"], reward["viewed_count"], reward["purchased_count"]), (2, 3, 2)
@@ -44,7 +60,7 @@ class RewardTests(unittest.TestCase):
     def test_export_failure_preserves_file_and_retry_exports_once(self):
         with tempfile.TemporaryDirectory() as directory, sqlite3.connect(":memory:") as db:
             db.execute("CREATE TABLE calls(id INTEGER,role TEXT,name TEXT,result TEXT,error TEXT)")
-            record = dict(schema="slate-reward-v1", request_id=7)
+            record = dict(schema="slate-reward-v2", request_id=7)
             db.execute(
                 "INSERT INTO calls VALUES(1,'customer','submit_response',?,NULL)",
                 [json.dumps({"platform_update": {"slate_reward": record}})],

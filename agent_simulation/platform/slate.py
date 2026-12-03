@@ -14,9 +14,14 @@ import numpy as np
 from agent_simulation.data.common import require, canonical_digest
 from agent_simulation.platform.reward_model import LinearRewards
 from agent_simulation.platform.slate_rewards import OBJECTIVES, settled_reward
-from agent_simulation.platform.slate_features import FEATURES, SlateFeatures, attention
+from agent_simulation.platform.slate_features import (
+    FEATURES,
+    SlateFeatures,
+    attention,
+    SEMANTIC_METRIC,
+)
 
-PROTOCOL = "contextual-slate-v1"
+PROTOCOL = "contextual-slate-v2"
 
 
 class SlateBandit:
@@ -50,7 +55,8 @@ class SlateBandit:
         )
         for profile in config["profiles"].values():
             require(
-                set(profile) == set(OBJECTIVES)
+                bool(profile)
+                and set(profile) <= set(OBJECTIVES)
                 and all(
                     type(w) in (int, float) and math.isfinite(w) and w >= 0
                     for w in profile.values()
@@ -59,7 +65,11 @@ class SlateBandit:
                 "Reward weights must be nonnegative and sum to one",
             )
         self.config = deepcopy(config)
-        self.identity = PROTOCOL + ":" + canonical_digest(config)
+        self.config["profiles"] = {
+            name: {key: weights.get(key, 0.0) for key in OBJECTIVES}
+            for name, weights in config["profiles"].items()
+        }
+        self.identity = PROTOCOL + ":" + canonical_digest(self.config)
         prior = np.zeros((len(FEATURES), 2))
         prior[FEATURES.index("ranking_score")] = [1.0, config["purchase_prior_scale"]]
         self.predictor = LinearRewards(prior, config["ridge"])
@@ -92,40 +102,61 @@ class SlateBandit:
         require(name in self.config["profiles"], "Unknown reward profile")
         return {**state, "profile": name}
 
-    def select(self, context, ranked, top_k, state):
+    def select(self, context, ranked, top_k, state, *, embeddings, query_embedding):
         self.validate_state(state)
         updated = deepcopy(state)
         weights = self.config["profiles"][state["profile"]]
-        features = SlateFeatures(context, ranked)
+        features = SlateFeatures(context, ranked, embeddings, query_embedding)
         count = min(top_k, len(ranked))
         eligible = sorted(set(features.sellers))
         budget = sum(attention(i) for i in range(count))
-        # Each query allocates opportunity only among its recalled eligible sellers.
+        fairness_applicable = len(eligible) > 1
         for seller in eligible:
             updated["target_exposure"][seller] = updated["target_exposure"].get(
                 seller, 0.0
             ) + budget / len(eligible)
+        gap_before = sum(
+            abs(updated["exposure"].get(s, 0.0) - updated["target_exposure"][s]) for s in eligible
+        )
+        known_prices = [p for p in features.prices if p is not None]
+        require(
+            not weights["value"] or len(known_prices) == len(features.prices),
+            "Value optimization requires known candidate prices",
+        )
+        value_scale = sum(sorted(known_prices, reverse=True)[:count])
         selected, decisions = [], []
         while len(selected) < count:
             remaining = [i for i in range(len(ranked)) if i not in selected]
-            x, redundancy = features.at_position(remaining, selected)
+            x = features.at_position(remaining, selected)
             means, radius = self.predictor.predict(state["predictor"], x)
             position_weight = attention(len(selected))
+            diversity_before = features.diversity(selected)
             alternatives = []
             for j, i in enumerate(remaining):
                 seller = features.sellers[i]
-                before = updated["exposure"].get(seller, 0.0) - updated["target_exposure"][seller]
-                gain = (abs(before) - abs(before + position_weight)) / position_weight
-                vector = dict(
-                    click=float(means[j, 0]),
-                    purchase=float(means[j, 1]),
-                    diversity=1 - float(redundancy[i]),
-                    fairness=(gain + 1) / 2,
+                gap = updated["exposure"].get(seller, 0.0) - updated["target_exposure"][seller]
+                fairness_gain = (
+                    (abs(gap) - abs(gap + position_weight)) / budget if fairness_applicable else 0.0
                 )
-                # Simultaneous per-head optimism; deterministic objectives have no bonus.
+                price_share = (
+                    features.prices[i] / value_scale
+                    if features.prices[i] is not None and value_scale
+                    else 0.0
+                )
+                vector = dict(
+                    click=float(means[j, 0]) / count,
+                    purchase=float(means[j, 1]) / count,
+                    diversity=features.diversity([*selected, i]) - diversity_before,
+                    fairness=fairness_gain,
+                    relevance=float(features.relevance[i]) / count,
+                    value=float(means[j, 1]) * price_share,
+                )
                 bonus = (
                     self.config["exploration"]
-                    * (weights["click"] + weights["purchase"])
+                    * (
+                        (weights["click"] + weights["purchase"]) / count
+                        + weights["value"] * price_share
+                    )
                     * float(radius[j])
                 )
                 total = sum(weights[k] * vector[k] for k in OBJECTIVES) + bonus
@@ -142,13 +173,20 @@ class SlateBandit:
                     position=len(selected),
                     exposure_weight=position_weight,
                     features=x[j].tolist(),
-                    rewards=vector,
+                    marginal_rewards=vector,
                     exploration_bonus=bonus,
                     score=total,
+                    semantic_relevance=float(features.relevance[i]),
+                    price_raw=features.prices[i],
+                    category_id=features.products[i].get("category_level3_id"),
                 )
             )
             selected.append(i)
+        gap_after = sum(
+            abs(updated["exposure"].get(s, 0.0) - updated["target_exposure"][s]) for s in eligible
+        )
         updated["displayed_requests"] += 1
+        expected = {k: sum(r["marginal_rewards"][k] for r in decisions) for k in OBJECTIVES}
         trace = dict(
             protocol=PROTOCOL,
             policy_id=self.identity,
@@ -157,9 +195,20 @@ class SlateBandit:
             feature_names=list(FEATURES),
             selected=decisions,
             eligible_sellers=list(map(int, eligible)),
+            candidate_item_ids=features.ids,
+            candidate_category_ids=[p.get("category_level3_id") for p in features.products],
             observations_before=state["predictor"]["observations"],
             selection="experimental_greedy_multiobjective_ucb",
             propensity=1.0,
+            semantic_metric=SEMANTIC_METRIC,
+            pair_distances=features.distance[np.ix_(selected, selected)].tolist(),
+            expected_reward_vector=expected,
+            diversity=features.diversity(selected),
+            fairness_applicable=fairness_applicable,
+            fairness_gap_before=gap_before,
+            fairness_gap_after=gap_after,
+            exposure_budget=budget,
+            value_scale_raw=value_scale,
         )
         return [features.ids[i] for i in selected], trace, updated
 

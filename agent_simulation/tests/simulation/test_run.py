@@ -220,7 +220,9 @@ class MainTests(unittest.TestCase):
                 self.assertIsNotNone(online_policy)
                 return RecommendationPipeline(
                     lambda c,n:[dict(item_id=i) for i in c["market_item_ids"][:n]],
-                    lambda c,ids:[.8]*len(ids),identity="fixture:entry",online_policy=online_policy)
+                    lambda c,ids:[.8]*len(ids),identity="fixture:entry",online_policy=online_policy,
+                    candidate_vectors=lambda ids:[[1.,float(i%2)] for i in ids],
+                    query_vector=lambda _:[1.,0.])
             def complete(request, *, call_id):
                 if "memory_generation_method" in request or request["agent_role"]=="seller":
                     value=fixture_decision(request)
@@ -244,4 +246,7 @@ class MainTests(unittest.TestCase):
             self.assertTrue(all(r["profile"]=="diversity" for r in rewards))
             self.assertTrue(all(r["reward_vector"]["click"]==.5 and
                                 r["reward_vector"]["purchase"]==.5 for r in rewards))
-            self.assertEqual(json.loads((output/"report.json").read_text())["slate_reward_records"],2)
+            report=json.loads((output/"report.json").read_text())
+            self.assertEqual(report["slate_reward_records"],2)
+            self.assertEqual(report["slate_metrics"]["settled_requests"],2)
+            self.assertEqual(report["slate_metrics"]["purchased_count"],2)

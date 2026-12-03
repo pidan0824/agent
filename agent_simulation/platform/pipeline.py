@@ -32,10 +32,29 @@ def normalize_ranking_users(users):
 
 
 class RecommendationPipeline:
-    def __init__(self, recall, ranking, *, identity, rerank=None, reranker_id="identity", online_policy=None):
+    def __init__(
+        self,
+        recall,
+        ranking,
+        *,
+        identity,
+        rerank=None,
+        reranker_id="identity",
+        online_policy=None,
+        candidate_vectors=None,
+        query_vector=None,
+    ):
         require(bool(identity) and bool(reranker_id), "Platform component identities are required")
-        require(rerank is None or reranker_id != "identity", "Custom reranker requires an explicit ID")
+        require(
+            rerank is None or reranker_id != "identity", "Custom reranker requires an explicit ID"
+        )
         require(online_policy is None or rerank is None, "Choose one reranking policy")
+        require(
+            online_policy is None or (callable(candidate_vectors) and callable(query_vector)),
+            "Online slate policy requires semantic candidate vectors",
+        )
+        self.query_vector = query_vector
+        self.candidate_vectors = candidate_vectors
         self.online_policy = online_policy
         if online_policy is not None:
             reranker_id = online_policy.identity
@@ -45,9 +64,12 @@ class RecommendationPipeline:
     def validate_coverage(self, state):
         market_ids = set(map(int, state["products"]))
         user_ids = set(map(int, state["customers"]))
-        history_ids = {p["item_id"] for customer in state["customers"].values()
-                       for event in customer["observed_history"] + customer["simulation_history"]
-                       for p in event["clicked_items"]}
+        history_ids = {
+            p["item_id"]
+            for customer in state["customers"].values()
+            for event in customer["observed_history"] + customer["simulation_history"]
+            for p in event["clicked_items"]
+        }
         for component in (self.recall, self.ranking):
             validate = getattr(component, "validate_coverage", None)
             if validate is not None:
@@ -79,7 +101,22 @@ class RecommendationPipeline:
             type(top_k) is int and type(candidate_size) is int and 0 < top_k <= candidate_size,
             "Invalid platform candidate or Top-K size",
         )
-        recalled = self.recall(deepcopy(context), candidate_size)
+        # Catalogue lookup maps never cross a model stage boundary.
+        shared = {
+            k: deepcopy(v)
+            for k, v in context.items()
+            if k
+            not in ("products", "active_prices", "market_item_ids", "recently_clicked_item_ids")
+        }
+        shared["recently_clicked_item_ids"] = list(
+            context.get("recently_clicked_item_ids", [])[
+                -getattr(self.ranking, "history_limit", 20) :
+            ]
+        )
+        recalled = self.recall(
+            {**deepcopy(shared), "market_item_ids": list(context["market_item_ids"])},
+            candidate_size,
+        )
         ids = [r["item_id"] for r in recalled]
         candidates = set(ids)
         require(
@@ -89,7 +126,7 @@ class RecommendationPipeline:
             "Recall must return distinct visible market products",
         )
         ranking_ids = list(ids)
-        scores = self.ranking(deepcopy(context), ranking_ids) if ids else []
+        scores = self.ranking(deepcopy(shared), ranking_ids) if ids else []
         require(ranking_ids == ids, "Ranking must preserve candidate ID order")
         scores = list(map(float, scores))
         require(
@@ -99,13 +136,40 @@ class RecommendationPipeline:
         ranked = [dict(row, ranking_score=score) for row, score in zip(recalled, scores)]
         ranked.sort(key=lambda row: (-row["ranking_score"], row["item_id"]))
         policy_trace, updated = None, None
+        if self.online_policy is not None or self.rerank is not None:
+            history = shared["recently_clicked_item_ids"]
+            history_categories = getattr(self.ranking, "history_categories", None)
+            categories = (
+                history_categories(history)
+                if history_categories
+                else [
+                    context["products"][str(i)].get("category_level3_id")
+                    for i in history
+                    if str(i) in context["products"]
+                ]
+            )
+            stage = {
+                **shared,
+                "recently_clicked_item_ids": history,
+                "history_categories": categories,
+                "market_item_ids": list(ids),
+                "products": {str(i): deepcopy(context["products"][str(i)]) for i in ids},
+                "active_prices": {str(i): deepcopy(context["active_prices"][str(i)]) for i in ids},
+            }
         if self.online_policy is not None:
             self.validate_state(policy_state)
-            selected, policy_trace, updated = self.online_policy.select(context, ranked, top_k, policy_state)
+            selected, policy_trace, updated = self.online_policy.select(
+                stage,
+                ranked,
+                top_k,
+                policy_state,
+                embeddings=self.candidate_vectors([r["item_id"] for r in ranked]),
+                query_embedding=self.query_vector(stage["query"]),
+            )
         elif self.rerank is None:
             selected = [row["item_id"] for row in ranked[:top_k]]
         else:
-            selected = list(self.rerank(deepcopy(context), deepcopy(ranked), top_k))
+            selected = list(self.rerank(stage, deepcopy(ranked), top_k))
         selected_ids = set(selected)
         require(
             len(selected) == min(top_k, len(ids))
@@ -126,14 +190,18 @@ class RecommendationPipeline:
         }
 
 
-def load_pipeline(manifest_path, *, rerank=None, reranker_id="identity", online_policy=None, mmr_lambda=None):
+def load_pipeline(
+    manifest_path, *, rerank=None, reranker_id="identity", online_policy=None, mmr_lambda=None
+):
     """Load the models and product features listed in the local manifest."""
     from agent_simulation.inference import resolve_device
     from agent_simulation.platform.ranking import OfficialRanking
     from agent_simulation.platform.recall import DPRRecall
 
-    require(mmr_lambda is None or (online_policy is None and rerank is None),
-            "Choose either standard MMR or a custom/online reranker")
+    require(
+        mmr_lambda is None or (online_policy is None and rerank is None),
+        "Choose either standard MMR or a custom/online reranker",
+    )
     path = Path(manifest_path).resolve()
     require(path.is_file(), "Missing KuaiSearch platform asset manifest: " + str(path))
     spec = json.loads(path.read_text())
@@ -195,6 +263,7 @@ def load_pipeline(manifest_path, *, rerank=None, reranker_id="identity", online_
     with torch.device("meta"):
         model = getattr(models, names[model_name])(**kwargs)
     from agent_simulation.platform.ranking.checkpoints import load_checkpoint
+
     load_checkpoint(model, paths["ranking_checkpoint"], assign=True)
     model.to(device).eval().requires_grad_(False)
     text_model = (
@@ -218,8 +287,16 @@ def load_pipeline(manifest_path, *, rerank=None, reranker_id="identity", online_
     )
     if mmr_lambda is not None:
         from agent_simulation.platform.mmr import EmbeddingMMR
+
         rerank = EmbeddingMMR(ranking, mmr_lambda)
         reranker_id = rerank.identity
     return RecommendationPipeline(
-        recall, ranking, identity=spec["identity"], rerank=rerank, reranker_id=reranker_id, online_policy=online_policy,
+        recall,
+        ranking,
+        identity=spec["identity"],
+        rerank=rerank,
+        reranker_id=reranker_id,
+        online_policy=online_policy,
+        candidate_vectors=ranking.item_vectors,
+        query_vector=ranking.query_embedding,
     )

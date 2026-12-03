@@ -10,31 +10,31 @@ from tempfile import NamedTemporaryFile
 
 from agent_simulation.data.common import require
 
-OBJECTIVES = ("click", "purchase", "diversity", "fairness")
-SCHEMA = "slate-reward-v1"
+OBJECTIVES = ("click", "purchase", "diversity", "fairness", "relevance", "value")
+SCHEMA = "slate-reward-v2"
 
 
 def settled_reward(decision, action):
-    """Average the policy's position rewards; substitute observed behavior only.
-
-    Click reward means clicked OR purchased, as in the existing learning labels.
-    Diversity is prefix novelty (first item = 1), fairness is the normalized
-    exposure-gap gain at display. Exploration is never a realized reward.
-    """
+    """Observed short-term outcomes plus semantic/stateful slate metrics."""
     selected = decision["selected"]
     ids = [row["item_id"] for row in selected]
-    clicks = set(action["clicked_item_ids"])
-    purchases = set(action["purchased_item_ids"])
-    views = clicks | purchases
-    count = len(ids)
-    vector = {
-        "click": len(views) / count if count else 0.0,
-        "purchase": len(purchases) / count if count else 0.0,
-        **{
-            name: sum(row["rewards"][name] for row in selected) / count if count else 0.0
-            for name in ("diversity", "fairness")
-        },
-    }
+    clicks, purchases = set(action["clicked_item_ids"]), set(action["purchased_item_ids"])
+    views, count = clicks | purchases, len(ids)
+    purchased_prices = [r["price_raw"] for r in selected if r["item_id"] in purchases]
+    purchase_value = sum(purchased_prices) if all(p is not None for p in purchased_prices) else None
+    scale, budget = decision["value_scale_raw"], decision["exposure_budget"]
+    vector = dict(
+        click=len(views) / count if count else 0.0,
+        purchase=len(purchases) / count if count else 0.0,
+        diversity=decision["diversity"],
+        fairness=(
+            (decision["fairness_gap_before"] - decision["fairness_gap_after"]) / budget
+            if decision["fairness_applicable"]
+            else 0.0
+        ),
+        relevance=sum(r["semantic_relevance"] for r in selected) / count if count else 0.0,
+        value=(purchase_value / scale if scale else 0.0) if purchase_value is not None else None,
+    )
     weights = deepcopy(decision["weights"])
     return dict(
         schema=SCHEMA,
@@ -42,16 +42,24 @@ def settled_reward(decision, action):
         profile=decision["profile"],
         weights=weights,
         item_ids=ids,
-        seller_ids=[row["seller_id"] for row in selected],
+        seller_ids=[r["seller_id"] for r in selected],
         eligible_sellers=deepcopy(decision["eligible_sellers"]),
+        candidate_item_ids=deepcopy(decision["candidate_item_ids"]),
+        candidate_category_ids=deepcopy(decision["candidate_category_ids"]),
+        category_ids=[r["category_id"] for r in selected],
+        exposure_weights=[r["exposure_weight"] for r in selected],
         displayed_count=count,
         clicked_item_ids=[i for i in ids if i in clicks],
         purchased_item_ids=[i for i in ids if i in purchases],
         clicked_count=len(clicks),
         viewed_count=len(views),
         purchased_count=len(purchases),
+        fairness_applicable=decision["fairness_applicable"],
+        semantic_metric=decision["semantic_metric"],
+        purchase_value_raw_proxy=purchase_value,
+        value_scale_raw=scale,
         reward_vector=vector,
-        weighted_reward=sum(weights[name] * vector[name] for name in OBJECTIVES),
+        weighted_reward=sum(weights[k] * vector[k] for k in OBJECTIVES if weights[k]),
     )
 
 

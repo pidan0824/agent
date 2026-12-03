@@ -23,14 +23,7 @@ class EmbeddingMMR:
         if not ranked:
             return []
         ids = [row["item_id"] for row in ranked]
-        processor = self.ranking.processor
-        vectors = np.asarray(
-            [
-                processor.item_emb[processor.item_id2idx[self.ranking.item_id_map[item]]]
-                for item in ids
-            ],
-            dtype=np.float32,
-        )
+        vectors = self.ranking.item_vectors(ids)
         query = self.ranking.query_embedding(context["query"])[0]
         require(
             np.isfinite(vectors).all() and np.isfinite(query).all(),

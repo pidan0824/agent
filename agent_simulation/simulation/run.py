@@ -95,8 +95,11 @@ def _save_market_state(output, runtime, report):
 
 def _save_slate_rewards(output, runtime, report):
     from agent_simulation.platform.slate_rewards import export_slate_rewards
-    report["slate_reward_records"] = export_slate_rewards(
-        runtime.db, output / "slate_rewards.jsonl")
+    from agent_simulation.platform.slate_metrics import summarize_slates
+    path = output / "slate_rewards.jsonl"
+    report["slate_reward_records"] = export_slate_rewards(runtime.db, path)
+    with path.open() as stream:
+        report["slate_metrics"] = summarize_slates(json.loads(line) for line in stream)
 
 
 def _record_model_totals(output, report, injected):

@@ -67,6 +67,7 @@ class MMRTests(unittest.TestCase):
                 item_emb=np.array([[1.0, 0.0], [0.99, 0.01], [0.0, 1.0]]),
             ),
             query_embedding=lambda _: np.array([[1.0, 0.0]]),
+            item_vectors=lambda ids:np.array([{10:[1.,0.],20:[.99,.01],30:[0.,1.]}[i] for i in ids]),
         )
 
     def test_upstream_source_is_unmodified(self):

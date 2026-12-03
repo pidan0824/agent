@@ -1,9 +1,10 @@
-"""Public pre-decision features and sparse cosine similarity for MMR."""
+"""Candidate-scoped semantic and public-state features for slate selection."""
 
 import math
 import numpy as np
+from sklearn.metrics.pairwise import cosine_similarity
+
 from agent_simulation.data.common import require
-from agent_simulation.platform.search import tokens
 
 FEATURES = (
     "bias",
@@ -11,73 +12,66 @@ FEATURES = (
     "relative_price",
     "price_known",
     "position_attention",
-    "prefix_similarity",
+    "mean_prefix_similarity",
     "prefix_seller_fraction",
     "history_category_affinity",
-    "query_match",
+    "query_similarity",
 )
+SEMANTIC_METRIC = "bge-title-cls:mean-pairwise-cosine-distance/2:v1"
 
 
 def attention(position):
-    """Zero-based position exposure weight; a configurable-policy modeling convention."""
     return 1 / math.log2(position + 2)
 
 
-def category(product):
-    return product.get("category_level3_id")
-
-
-def product_terms(product):
-    terms = {("title", word) for word in tokens(product["item_title"])}
-    if category(product) is not None:
-        terms.add(("category", str(category(product))))
-    brand = product.get("brand_name")
-    if brand and brand not in ("无品牌", "其他", "未知"):
-        terms.add(("brand", brand))
-    return terms
-
-
-def similarity_matrix(products):
-    """Cosine on binary public title/category/brand features; no learned semantic claim."""
-    terms = [product_terms(p) for p in products]
-    return np.array(
-        [
-            [len(a & b) / math.sqrt(len(a) * len(b)) if a and b else 0.0 for b in terms]
-            for a in terms
-        ],
-        dtype=float,
-    )
-
-
 class SlateFeatures:
-    def __init__(self, context, ranked):
+    def __init__(self, context, ranked, embeddings, query_embedding):
         self.rows = ranked
         self.ids = [r["item_id"] for r in ranked]
         self.products = [context["products"][str(i)] for i in self.ids]
         self.sellers = [str(p["seller_id"]) for p in self.products]
-        self.similarity = similarity_matrix(self.products)
-        prices = [context["active_prices"][str(i)]["price_raw"] for i in self.ids]
+        vectors = np.asarray(embeddings, dtype=float)
+        query = np.asarray(query_embedding, dtype=float).reshape(1, -1)
+        require(
+            vectors.ndim == 2
+            and len(vectors) == len(self.ids)
+            and query.shape[1] == vectors.shape[1]
+            and np.isfinite(vectors).all()
+            and np.isfinite(query).all(),
+            "Invalid candidate/query semantic vectors",
+        )
+        require(
+            not len(vectors) or (np.linalg.norm(vectors, axis=1) > 0).all(),
+            "Zero semantic product vector",
+        )
+        require(np.linalg.norm(query) > 0, "Zero semantic query vector")
+        self.similarity = (
+            np.clip(cosine_similarity(vectors), -1, 1) if len(vectors) else np.empty((0, 0))
+        )
+        self.distance = (1 - self.similarity) / 2
+        np.fill_diagonal(self.distance, 0)
+        self.relevance = (
+            (np.clip(cosine_similarity(vectors, query)[:, 0], -1, 1) + 1) / 2
+            if len(vectors)
+            else np.empty(0)
+        )
+        self.prices = [context["active_prices"][str(i)]["price_raw"] for i in self.ids]
         require(
             all(
-                p is None or type(p) in (int, float) and math.isfinite(p) and p > 0 for p in prices
+                p is None or type(p) in (int, float) and math.isfinite(p) and p > 0
+                for p in self.prices
             ),
             "Invalid current candidate price",
         )
-        known = [p for p in prices if p is not None]
+        known = [p for p in self.prices if p is not None]
         median = float(np.median(known)) if known else None
-        self.relative_prices = [p / (p + median) if p is not None else 0.0 for p in prices]
-        self.price_known = [float(p is not None) for p in prices]
-        query = set(tokens(context["query"]))
-        self.query_match = [
-            len(query & set(tokens(p["item_title"]))) / len(query) if query else 0.0
-            for p in self.products
-        ]
-        history = context["recently_clicked_item_ids"]
-        categories = [category(context["products"].get(str(i), {})) for i in history]
+        self.relative_prices = [p / (p + median) if p is not None else 0.0 for p in self.prices]
+        self.price_known = [float(p is not None) for p in self.prices]
+        categories = [c for c in context["history_categories"] if c is not None]
         self.affinity = [
             (
-                sum(c == category(p) and c is not None for c in categories) / len(history)
-                if history
+                sum(c == p.get("category_level3_id") for c in categories) / len(categories)
+                if categories
                 else 0.0
             )
             for p in self.products
@@ -87,28 +81,32 @@ class SlateFeatures:
             "Online reranking requires ranking scores in [0,1]",
         )
 
+    def diversity(self, selected):
+        if len(selected) < 2:
+            return 0.0
+        matrix = self.distance[np.ix_(selected, selected)]
+        return float(matrix[np.triu_indices(len(selected), 1)].mean())
+
     def at_position(self, remaining, selected):
-        redundancy = (
-            self.similarity[:, selected].max(axis=1) if selected else np.zeros(len(self.ids))
-        )
-        x = []
+        rows = []
         for i in remaining:
+            similarity = float(self.similarity[i, selected].mean()) if selected else 0.0
             same_seller = (
                 sum(self.sellers[j] == self.sellers[i] for j in selected) / len(selected)
                 if selected
                 else 0.0
             )
-            x.append(
+            rows.append(
                 [
                     1.0,
                     self.rows[i]["ranking_score"],
                     self.relative_prices[i],
                     self.price_known[i],
                     attention(len(selected)),
-                    float(redundancy[i]),
+                    similarity,
                     same_seller,
                     self.affinity[i],
-                    self.query_match[i],
+                    self.relevance[i],
                 ]
             )
-        return np.asarray(x), redundancy
+        return np.asarray(rows)

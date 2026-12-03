@@ -1,6 +1,5 @@
 """Build a market search request and run the selected search backend."""
 
-from copy import deepcopy
 import hashlib
 import json
 import random
@@ -62,8 +61,10 @@ def request_context(state, actor, query):
         "request_id": state["simulation_step"] + 1,
         "recently_clicked_item_ids": [p["item_id"] for e in history for p in e["clicked_items"]],
         "market_item_ids": sorted(int(i) for i in state["products"]),
-        "active_prices": deepcopy(state["active_prices"]),
-        "products": deepcopy(state["products"]),
+        # Borrow lookup maps only inside this transaction. Pipeline creates bounded,
+        # detached stage inputs before invoking any model or policy.
+        "active_prices": state["active_prices"],
+        "products": state["products"],
     }
 
 

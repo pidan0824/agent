@@ -15,6 +15,24 @@ from agent_simulation.environment.market import MarketEnvironment
 from agent_simulation.tests.fixtures import MarketFixture
 
 
+def vectors(ids):
+    return np.asarray(
+        [{1: [1.0, 0.0], 2: [1.0, 0.0], 3: [0.0, 1.0], 4: [0.0, 1.0]}[i] for i in ids]
+    ).reshape(-1, 2)
+
+
+class FixturePolicy(SlateBandit):
+    def select(self, ctx, ranked, top_k, state, **kwargs):
+        return super().select(
+            {**ctx, "history_categories": []},
+            ranked,
+            top_k,
+            state,
+            embeddings=kwargs.get("embeddings", vectors([r["item_id"] for r in ranked])),
+            query_embedding=kwargs.get("query_embedding", [1.0, 0.0]),
+        )
+
+
 def config():
     return json.loads(Path("configs/platform_rerank.json").read_text())
 
@@ -61,7 +79,7 @@ class SlateTests(unittest.TestCase):
     def policy(self, profiles):
         cfg = config()
         cfg.update(profiles=profiles, default_profile=next(iter(profiles)), exploration=0.0)
-        return SlateBandit(cfg)
+        return FixturePolicy(cfg)
 
     def test_profiles_change_list_and_selected_prefix_changes_marginal_score(self):
         policy = self.policy(
@@ -77,8 +95,8 @@ class SlateTests(unittest.TestCase):
             context(), ranked(), 2, policy.set_profile(state, "varied")
         )
         self.assertEqual(second, [1, 3])
-        self.assertEqual(trace["selected"][1]["rewards"]["diversity"], 0.0)
-        self.assertGreater(diverse["selected"][1]["rewards"]["diversity"], 0.0)
+        self.assertEqual(trace["selected"][1]["marginal_rewards"]["diversity"], 0.0)
+        self.assertGreater(diverse["selected"][1]["marginal_rewards"]["diversity"], 0.0)
         self.assertEqual(state, policy.initial_state())
 
     def test_feedback_changes_decisions_without_retraining_per_profile(self):
@@ -107,7 +125,7 @@ class SlateTests(unittest.TestCase):
         self.assertEqual(state["predictor"]["observations"], 0)
 
     def test_empty_recall_and_unknown_configuration_remain_explicit(self):
-        policy = SlateBandit(config())
+        policy = FixturePolicy(config())
         state = policy.initial_state()
         ids, trace, state = policy.select(context(), [], 2, state)
         self.assertEqual(ids, [])
@@ -115,8 +133,10 @@ class SlateTests(unittest.TestCase):
             state, trace, dict(clicked_item_ids=[], purchased_item_ids=[])
         )
         self.assertEqual(receipt["observations"], 0)
-        self.assertEqual(receipt["slate_reward"]["reward_vector"],
-                         dict(click=0.0, purchase=0.0, diversity=0.0, fairness=0.0))
+        self.assertEqual(
+            receipt["slate_reward"]["reward_vector"],
+            dict(click=0.0, purchase=0.0, diversity=0.0, fairness=0.0, relevance=0.0, value=0.0),
+        )
         self.assertEqual(receipt["slate_reward"]["weighted_reward"], 0.0)
         self.assertEqual(state["exposure"], {})
         for change in [
@@ -130,12 +150,14 @@ class SlateTests(unittest.TestCase):
 
 class OnlineMarketTests(MarketFixture, unittest.TestCase):
     def bind(self):
-        policy = SlateBandit(config())
+        policy = FixturePolicy(config())
         pipeline = RecommendationPipeline(
             lambda context, count: [dict(item_id=i) for i in [1, 2, 3]][:count],
             lambda context, ids: [{1: 0.9, 2: 0.8, 3: 0.6}[i] for i in ids],
             identity="fixture:online",
             online_policy=policy,
+            candidate_vectors=vectors,
+            query_vector=lambda _: [1.0, 0.0],
         )
         self.runtime.close()
         self.path.unlink()
@@ -177,6 +199,8 @@ class OnlineMarketTests(MarketFixture, unittest.TestCase):
             pipeline.ranking,
             identity=pipeline.identity,
             online_policy=SlateBandit(config()),
+            candidate_vectors=vectors,
+            query_vector=lambda _: [1.0, 0.0],
         )
         self.runtime = MarketEnvironment(self.path, self.data, search_pipeline=reopened)
         action = dict(clicked_item_ids=[], purchased_item_ids=[shown[0]])
@@ -196,25 +220,34 @@ class OnlineMarketTests(MarketFixture, unittest.TestCase):
         self.assertEqual(record["item_ids"], shown)
         self.assertEqual(record["request_id"], listing["request_id"])
         self.assertEqual(record["customer_id"], 7)
-        self.assertEqual((record["clicked_count"],record["viewed_count"],record["purchased_count"]),
-                         (0,1,1))
-        expected_vector = dict(click=0.5, purchase=0.5, **{
-            k:sum(row["rewards"][k] for row in decision["selected"])/2
-            for k in ("diversity","fairness")})
+        self.assertEqual(
+            (record["clicked_count"], record["viewed_count"], record["purchased_count"]), (0, 1, 1)
+        )
+        expected_vector = dict(
+            click=0.5,
+            purchase=0.5,
+            diversity=decision["diversity"],
+            fairness=(decision["fairness_gap_before"] - decision["fairness_gap_after"])
+            / decision["exposure_budget"],
+            relevance=sum(r["semantic_relevance"] for r in decision["selected"]) / 2,
+            value=decision["selected"][0]["price_raw"] / decision["value_scale_raw"],
+        )
         self.assertEqual(record["reward_vector"], expected_vector)
-        self.assertAlmostEqual(record["weighted_reward"],
-                               sum(decision["weights"][k]*v for k,v in expected_vector.items()))
+        self.assertAlmostEqual(
+            record["weighted_reward"],
+            sum(decision["weights"][k] * v for k, v in expected_vector.items()),
+        )
         target = self.path.with_name("slate_rewards.jsonl")
-        self.assertEqual(export_slate_rewards(self.runtime.db,target),1)
-        exported=json.loads(target.read_text())
-        self.assertEqual({k:v for k,v in exported.items() if k!="call_id"},record)
-        saved_export=target.read_bytes()
+        self.assertEqual(export_slate_rewards(self.runtime.db, target), 1)
+        exported = json.loads(target.read_text())
+        self.assertEqual({k: v for k, v in exported.items() if k != "call_id"}, record)
+        saved_export = target.read_bytes()
         frozen = deepcopy(state)
         with self.assertRaisesRegex(ValueError, "pending"):
             self.runtime.execute("customer", 7, "submit_response", action)
         self.assertEqual(self.runtime.snapshot(), frozen)
-        self.assertEqual(export_slate_rewards(self.runtime.db,target),1)
-        self.assertEqual(target.read_bytes(),saved_export)
+        self.assertEqual(export_slate_rewards(self.runtime.db, target), 1)
+        self.assertEqual(target.read_bytes(), saved_export)
 
     def test_failed_search_rolls_back_exposure_and_retains_no_model_side_effect(self):
         self.bind()
@@ -255,8 +288,8 @@ class OnlineMarketTests(MarketFixture, unittest.TestCase):
                 ]
             )
         self.assertEqual(self.runtime.snapshot(), before)
-        target=self.path.with_name("slate_rewards.jsonl")
-        self.assertEqual(export_slate_rewards(self.runtime.db,target),0)
+        target = self.path.with_name("slate_rewards.jsonl")
+        self.assertEqual(export_slate_rewards(self.runtime.db, target), 0)
         self.runtime.settle_customers(
             [
                 (7, "submit_response", dict(clicked_item_ids=[], purchased_item_ids=[])),
@@ -267,12 +300,16 @@ class OnlineMarketTests(MarketFixture, unittest.TestCase):
         state = self.runtime.snapshot()["platform_state"]
         self.assertEqual(state["predictor"]["observations"], 4)
         self.assertEqual(state["settled_requests"], 2)
-        self.assertEqual(export_slate_rewards(self.runtime.db,target),2)
-        records=[json.loads(line) for line in target.read_text().splitlines()]
-        self.assertEqual({r["request_id"] for r in records},{a["request_id"],b["request_id"]})
-        self.assertEqual({r["customer_id"] for r in records},{7,8})
-        self.assertTrue(all(r["reward_vector"]["click"]==0 and
-                            r["reward_vector"]["purchase"]==0 for r in records))
+        self.assertEqual(export_slate_rewards(self.runtime.db, target), 2)
+        records = [json.loads(line) for line in target.read_text().splitlines()]
+        self.assertEqual({r["request_id"] for r in records}, {a["request_id"], b["request_id"]})
+        self.assertEqual({r["customer_id"] for r in records}, {7, 8})
+        self.assertTrue(
+            all(
+                r["reward_vector"]["click"] == 0 and r["reward_vector"]["purchase"] == 0
+                for r in records
+            )
+        )
 
     def test_policy_identity_and_unknown_profile_fail_without_reset(self):
         pipeline = self.bind()
@@ -287,6 +324,8 @@ class OnlineMarketTests(MarketFixture, unittest.TestCase):
             pipeline.ranking,
             identity=pipeline.identity,
             online_policy=SlateBandit(cfg),
+            candidate_vectors=vectors,
+            query_vector=lambda _: [1.0, 0.0],
         )
         with self.assertRaisesRegex(ValueError, "identity mismatch"):
             MarketEnvironment(self.path, self.data, search_pipeline=wrong)

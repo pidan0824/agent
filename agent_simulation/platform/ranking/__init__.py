@@ -17,18 +17,43 @@ class OfficialRanking:
 
     def validate_coverage(self, market_ids, user_ids, history_ids):
         needed = set(market_ids) | set(history_ids)
-        missing = {i for i in needed if i not in self.item_id_map
-                   or self.item_id_map[i] not in self.processor.item_corpus
-                   or self.item_id_map[i] not in self.processor.item_id2idx}
-        missing_users = {u for u in user_ids if u not in self.user_id_map
-                         or self.user_id_map[u] not in self.processor.user_features}
-        require(not missing and not missing_users,
-                f"Ranking assets missing {len(missing)} products: {sorted(missing)[:10]}, "
-                f"users: {sorted(missing_users)}. "
-                "Prepare full market assets with agent_simulation.platform.prepare.")
+        missing = {
+            i
+            for i in needed
+            if i not in self.item_id_map
+            or self.item_id_map[i] not in self.processor.item_corpus
+            or self.item_id_map[i] not in self.processor.item_id2idx
+        }
+        missing_users = {
+            u
+            for u in user_ids
+            if u not in self.user_id_map or self.user_id_map[u] not in self.processor.user_features
+        }
+        require(
+            not missing and not missing_users,
+            f"Ranking assets missing {len(missing)} products: {sorted(missing)[:10]}, "
+            f"users: {sorted(missing_users)}. "
+            "Prepare full market assets with agent_simulation.platform.prepare.",
+        )
+
+    @property
+    def history_limit(self):
+        return self.processor.max_history_len
+
+    def history_categories(self, ids):
+        return [self.processor.item_corpus[self.item_id_map[i]]["category_level3_id"] for i in ids]
+
+    def item_vectors(self, ids):
+        if not ids:
+            return np.empty((0, self.processor.item_emb.shape[1]), dtype=np.float32)
+        return np.asarray(
+            [self.processor.item_emb[self.processor.item_id2idx[self.item_id_map[i]]] for i in ids],
+            dtype=np.float32,
+        )
 
     def query_embedding(self, query):
         import torch
+
         batch = self.tokenizer(
             [query], max_length=32, truncation=True, padding=True, return_tensors="pt"
         ).to(self.device)

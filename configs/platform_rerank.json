@@ -1,27 +1,57 @@
 {
-  "protocol": "contextual-slate-v1",
+  "protocol": "contextual-slate-v2",
   "ridge": 1,
   "exploration": 0.1,
   "purchase_prior_scale": 0.05,
   "default_profile": "conversion",
   "profiles": {
     "conversion": {
-      "click": 0.2,
+      "click": 0.15,
       "purchase": 0.6,
       "diversity": 0.1,
-      "fairness": 0.1
+      "fairness": 0.05,
+      "relevance": 0.1,
+      "value": 0
     },
     "diversity": {
-      "click": 0.2,
-      "purchase": 0.1,
+      "click": 0.1,
+      "purchase": 0.2,
       "diversity": 0.5,
-      "fairness": 0.2
+      "fairness": 0.05,
+      "relevance": 0.15,
+      "value": 0
+    },
+    "fairness": {
+      "click": 0.15,
+      "purchase": 0.25,
+      "diversity": 0.1,
+      "fairness": 0.4,
+      "relevance": 0.1,
+      "value": 0
     },
     "balanced": {
-      "click": 0.3,
+      "click": 0.15,
       "purchase": 0.3,
-      "diversity": 0.2,
-      "fairness": 0.2
+      "diversity": 0.15,
+      "fairness": 0.15,
+      "relevance": 0.15,
+      "value": 0.1
+    },
+    "relevance": {
+      "click": 0.1,
+      "purchase": 0.1,
+      "diversity": 0.05,
+      "fairness": 0.05,
+      "relevance": 0.7,
+      "value": 0
+    },
+    "value": {
+      "click": 0.1,
+      "purchase": 0.25,
+      "diversity": 0.05,
+      "fairness": 0.05,
+      "relevance": 0.1,
+      "value": 0.45
     }
   }
 }
