@@ -239,3 +239,9 @@ class MainTests(unittest.TestCase):
             self.assertEqual(state["platform_state"]["settled_requests"],2)
             self.assertEqual(state["platform_state"]["predictor"]["observations"],4)
             self.assertEqual(sum(f["purchase_records"] for f in state["feedback"]),2)
+            rewards=[json.loads(line) for line in (output/"slate_rewards.jsonl").read_text().splitlines()]
+            self.assertEqual(len(rewards),2)
+            self.assertTrue(all(r["profile"]=="diversity" for r in rewards))
+            self.assertTrue(all(r["reward_vector"]["click"]==.5 and
+                                r["reward_vector"]["purchase"]==.5 for r in rewards))
+            self.assertEqual(json.loads((output/"report.json").read_text())["slate_reward_records"],2)

@@ -93,6 +93,12 @@ def _save_market_state(output, runtime, report):
     )
 
 
+def _save_slate_rewards(output, runtime, report):
+    from agent_simulation.platform.slate_rewards import export_slate_rewards
+    report["slate_reward_records"] = export_slate_rewards(
+        runtime.db, output / "slate_rewards.jsonl")
+
+
 def _record_model_totals(output, report, injected):
     raw_path = output / "model_calls.jsonl"
     if raw_path.exists():
@@ -129,6 +135,7 @@ def _finish_run(output, report, started, model_resources, runtime, catalog, inje
     attempt("close model", model_resources.close)
     if runtime is not None:
         attempt("save market state", _save_market_state, output, runtime, report)
+        attempt("export slate rewards", _save_slate_rewards, output, runtime, report)
         attempt("close market", runtime.close)
     attempt("summarize model calls", _record_model_totals, output, report, injected)
     if catalog is not None:

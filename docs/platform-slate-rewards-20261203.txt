@@ -1,0 +1,86 @@
+完整 Slate 收益记录（2026-12-03）
+
+本次只增加当前在线 SlateBandit 的收益记录与导出，沿用既有四项目标及更新规则。
+不把选择时的预测点击/购买分数或 UCB 探索奖励当作真实收益。
+
+每次 submit_response 成功结算时，platform_update.slate_reward 保存：
+- schema、policy_id、pipeline_id、request_id、customer_id、query、展示/结算步；
+  Episode 中另存展示/结算逻辑时间。
+- 按展示顺序排列的 item_ids、seller_ids，及该次召回的 eligible_sellers。
+- 原始 clicked_item_ids / purchased_item_ids、各动作数量、点击与购买并集数量。
+- 展示时的 profile、weights，结算后的 reward_vector、weighted_reward。
+
+统一口径（K 是实际展示商品数）：
+click = |clicked ∪ purchased| / K，继续使用已约定的“购买隐含浏览”学习口径；
+        clicked_count 保留原始点击数，不把它改写成并集数量。
+purchase = |purchased| / K。
+diversity = 各位置前缀新颖度的均值：1 - 与已选商品的最大相似度，首件取 1。
+fairness = 各位置已冻结的归一化曝光欠账改善分数的均值。
+weighted_reward = 展示时 weights 与 reward_vector 的点积。
+四项都按现有位置分项取均值，避免仅因列表变长使总分机械增大。
+空列表的四项与总分定义为 0；单件列表的新颖度按既有选择规则为 1。
+无点击/购买时，多样性、公平性仍可能为正，所以多目标总分不一定为 0。
+公平性是当前候选资格下的曝光目标；eligible_sellers 只有一家时，分数高不代表
+全市场跨商家公平。导出保留资格集合，便于正确解释。
+此次没有增加利润、改写标签、改变 Bandit 更新，或把探索项加入实际收益。
+
+冻结与事务
+多样性、公平性在展示时由实际选中的列表和曝光状态决定；不等到结算时重新算。
+点击和购买使用最终合并的 response。因此 Customer 将长列表分批推理也只记一次完整列表。
+Profile 在展示后切换，旧列表仍使用展示时的权重。
+记录随现有 calls.result 写入 SQLite，和 pending、逐商品反馈、预测器更新处在同一事务。
+批次失败一起回滚；重复结算失败不会产生第二条成功收益。
+没有新增与 SQLite 重复维护的状态数组或第二套数据库表。
+
+导出与恢复
+Episode 结束（包括失败后的收尾）自动导出 output/slate_rewards.jsonl：
+每条成功的在线策略结算一行，report.json 中 slate_reward_records 记录行数。
+只导出已提交的成功调用，按 call_id 排序。导出采用临时文件再原子替换，
+失败保留原完整文件，异常由既有 finalization_errors 报告；SQLite 原记录可重新导出。
+未启用在线策略的 MMR/原排序没有这套 Profile，导出不伪造对应四目标分数。
+旧版在线结算缺少该记录会明确报错，不补造历史收益或维护兼容分支。
+
+重新导出，无需再次推理或加载模型：
+  ./agent_simulation/python.sh -m agent_simulation.platform.slate_rewards \
+    --store <episode>/runtime.sqlite --output <episode>/slate_rewards.jsonl
+
+验证
+18 项相关测试在独立提交快照中全部通过。
+单测覆盖多商品点击/购买并集、购买无显式点击、空列表、无行动、
+展示后切换 Profile/改变曝光/重开市场、批次回滚、重复结算、CLI 自动导出、
+导出失败后恢复且不重复、排除预测分与探索项。
+真实平台资源验证位置：
+result/slate-rewards-20261203/verified/
+使用两家店完整 448 件商品、现有 DPR/DCNv1 权重，在 CPU 运行 6 次新搜索和脚本结算，
+覆盖无行动、多个点击、仅购买、点击与购买不同商品、多个购买。
+SQLite 关闭后通过独立命令重新导出，6 行内容与首次导出逐字节一致。
+其中 request_id=5 展示 5 件，原始点击 0、购买 1：
+reward_vector={click:0.2,purchase:0.2,diversity:0.5403002785,fairness:1.0}，
+展示时 conversion 权重为 {click:0.2,purchase:0.6,diversity:0.1,fairness:0.1}，
+weighted_reward=0.3140300279。该列表仅有一个 eligible seller；
+结算前已切换到 diversity，但该记录仍正确使用 conversion 权重。
+这是记录与闭环验证，不代表推荐效果或 Agent 行为真实性提升。
+
+商品覆盖的实现
+platform/prepare.py 按指定 sellers/cutoff 查询整店商品，加入 customers 初始化点击历史
+所需的商品，再读取相应商品资料和用户资料。调用固定版本 KuaiSearch 的
+recall/dpr/getemb.py 生成 DPR doc_encoder 向量，调用 ranking/data/process.py 生成
+排序模型使用的 BGE 标题向量；原始商品/用户/类目 ID 保持一致。
+准备成功后发布完整 manifest。运行前检查市场及历史商品所需的索引、资料、向量覆盖。
+此次 448 件是两家店的完整商品范围，旧索引漏了 421 件；不是把整个平台商品数限制成 448。
+换店铺、用户或 cutoff 时，按新的完整范围重新准备资源。
+
+记忆压缩的实现
+SummaryGenerator 复用 agents/prompts/context_format.py 的 pack / compact_json。
+对同结构记录提取列名与 shared 常量字段，rows 逐行保存变化值；列名与相同卖家、
+类目等字段无需在每件商品里反复出现。只在确实节省体积时使用此格式。
+原始事件及 source_id 引用仍保留，表格能用 unpack 完整还原，不经 LLM 摘要或删事实。
+例如重复记录：
+  [{"item_id":1,"seller_id":9,"price_raw":100},
+   {"item_id":2,"seller_id":9,"price_raw":120}]
+可以表示成：
+  {"$table":{"columns":["item_id","price_raw"],
+             "shared":{"seller_id":9},"rows":[[1,100],[2,120]]}}
+该短例只示意格式；是否实际转换仍由节省阈值决定。
+使用实际 Qwen tokenizer 验证过的最重批次：39198 → 15753 输入 token；
+窗口 32768、输出预留 2048 均未改变。不是声称任意大店铺都能装进固定窗口。

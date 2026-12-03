@@ -141,6 +141,15 @@ def submit_response(state, actor, args, *, search_pipeline=None):
     if search_pipeline is not None:
         platform_update = search_pipeline.observe(
             state.get("platform_state"), request["platform_trace"], response)
+        if platform_update is not None:
+            platform_update["slate_reward"].update(
+                customer_id=actor, request_id=request["request_id"], query=request["query"],
+                pipeline_id=request["platform_trace"]["pipeline_id"],
+                search_step=request["simulation_step"], settled_step=state["simulation_step"],
+            )
+            if "clock" in state:
+                platform_update["slate_reward"].update(
+                    search_time=request["logical_time"], settled_time=state["clock"]["time"])
     del state["pending"][str(actor)]
     return {
         **({"platform_update": platform_update} if platform_update is not None else {}),

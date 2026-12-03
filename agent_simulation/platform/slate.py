@@ -13,10 +13,10 @@ import numpy as np
 
 from agent_simulation.data.common import require, canonical_digest
 from agent_simulation.platform.reward_model import LinearRewards
+from agent_simulation.platform.slate_rewards import OBJECTIVES, settled_reward
 from agent_simulation.platform.slate_features import FEATURES, SlateFeatures, attention
 
 PROTOCOL = "contextual-slate-v1"
-OBJECTIVES = ("click", "purchase", "diversity", "fairness")
 
 
 class SlateBandit:
@@ -183,6 +183,7 @@ class SlateBandit:
             updated["predictor"] = self.predictor.update(state["predictor"], x, y)
         updated["settled_requests"] += 1
         receipt = dict(
+            slate_reward=settled_reward(decision, action),
             profile_at_display=decision["profile"],
             observations=len(selected),
             clicked=len(clicks),
