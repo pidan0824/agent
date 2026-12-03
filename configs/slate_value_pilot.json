@@ -1,0 +1,87 @@
+{
+  "schema": "slate-dqn-pilot-v1",
+  "assets": "result/platform-multiseller-v2-20261203/assets/assets.json",
+  "catalog": "data/kuaisearch/lite/source/catalog",
+  "model": "models/Qwen3-32B",
+  "sellers": [
+    28519,
+    8484,
+    4509,
+    14542,
+    9463
+  ],
+  "customers": [
+    4990,
+    78430,
+    64512
+  ],
+  "cutoff": 850769,
+  "candidate_size": 20,
+  "top_k": 5,
+  "action_count": 6,
+  "horizon": 4,
+  "profile": "conversion",
+  "seed": 17,
+  "train_repeats": 3,
+  "train_scenes": [
+    [
+      4990,
+      "保温杯"
+    ],
+    [
+      78430,
+      "学生保温杯"
+    ],
+    [
+      4990,
+      "保温杯600毫升"
+    ],
+    [
+      78430,
+      "保温杯"
+    ],
+    [
+      4990,
+      "学生保温杯"
+    ],
+    [
+      78430,
+      "保温杯600毫升"
+    ]
+  ],
+  "eval_scenes": [
+    [
+      64512,
+      "保温杯"
+    ],
+    [
+      64512,
+      "学生保温杯"
+    ],
+    [
+      64512,
+      "保温杯600毫升"
+    ]
+  ],
+  "gammas": {
+    "short": 0,
+    "long": 0.9
+  },
+  "gradient_steps": 2000,
+  "batch_size": 32,
+  "learning_rate": 0.0003,
+  "target_update_interval": 100,
+  "hidden_units": [
+    64,
+    64
+  ],
+  "max_new_tokens": 768,
+  "reward_weights": {
+    "click": 0.15,
+    "purchase": 0.6,
+    "diversity": 0.1,
+    "fairness": 0.05,
+    "relevance": 0.1,
+    "value": 0
+  }
+}

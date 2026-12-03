@@ -1,0 +1,120 @@
+整张列表价值：复用 d3rlpy DQN 的短期/长期小规模对照（2026-12-03）
+
+结论
+原版DQN已接入真实Customer闭环，两组使用同一训练数据、同一初始化与奖励，
+仅gamma不同。没有证据表明本次长期组稳定优于短期组；长期价值预测明显高估。
+这是4次推荐以内的有限会话对照，不是跨天留存、完整卖家竞争或长期利润验证。
+
+复用的算法与代码
+d3rlpy 2.8.1，维护者提供的DQN实现：
+https://github.com/takuseno/d3rlpy/tree/4e7bba7a4c896e5e9f36774dce386f887841bb90
+直接调用 DQNConfig.create / build_with_dataset / fit / predict / predict_value。
+网络、经验回放采样、TD目标、损失、目标网络更新、优化器和模型存取全部使用库内实现。
+本仓库没有复制或改写这些学习算法。
+安装包的 dqn.py、torch/dqn_impl.py、qlearning/base.py
+已逐字节与上述Git commit核对一致。SHA256及原始结果摘要见同名.json文件。
+依赖作为独立附加包安装，不升级/替换共享训练环境。
+这是d3rlpy的DQN实现，不声称是DQN论文作者的原始代码，也不冒称SlateQ原版复现。
+
+为什么不直接使用RecSim FullSlateQ
+官方实现：
+https://github.com/google-research/recsim/blob/master/recsim/agents/full_slate_q_agent.py
+它把每张有序列表当作一个动作，枚举所有排列；20选5有1,860,480种。
+原工程还依赖旧TensorFlow/Dopamine。当前采用受限候选列表动作集合，
+借助成熟库验证完整列表价值，不把小规模试验变成全排列搜索或旧栈迁移。
+
+适配边界
+agent_simulation/platform/slate_rl.py 是市场环境/观测/动作格式适配，不含RL更新。
+每次仍由现有DPR召回20件、原DCNv1排序，准备6张完整的5件有序列表：
+原排序、固定版本LangChain MMR（lambda=.25/.5/.75/1），去重后用固定种子的随机列表补足。
+本次96次搜索均有6张不同的合法列表；极小候选池的不足数量会显式记录unique_actions。
+DQN的离散动作直接选择其中一整张，允许Customer同时点击/购买多件。
+该实验优化的是这6张列表的选择，不是在20选5全部排列中寻找最优。
+PreparedSlatePipeline复用一次召回/排序结果；选择后交给原search_products结算，
+不再次召回/排序，也不提前把未选择列表写成真实曝光。
+
+观测包含当前query向量、近期点击历史向量均值、剩余会话步数、
+累计点击/购买数，以及6张列表每个位置的标题向量/排名分/价格/历史类目关联/曝光欠账。
+平台不读取Seller私有记忆；这些公开特征是状态近似，不声称完整观测用户隐含需求。
+标题向量复用既有BGE编码。未创建新的商品编码器或重写MMR。
+定价在整个对照中固定；没有调用Seller模型。
+
+交互与数据
+Customer模型：Qwen3-32B BF16，GPU1，greedy，max_new_tokens=768，
+使用原CustomerAgent和生产约束解码，response_style=direct，不生成CoT。
+每会话首条query由场景固定，之后Query或exit由CustomerAgent生成；动作不是脚本指定。
+Customer模型保持冻结，训练的只是平台的小型列表价值网络。
+有限任务上限4次推荐，剩余步数进入观测；到上限作为任务终点，不跨终点自举。
+本轮所有会话均到4步上限，没有自然exit样本，不能得出留存改善结论。
+
+5家店941件商品；包含历史所需商品的资源共956件。
+训练用户4990/78430，6个用户与初始Query组合，各3条探索轨迹：
+18会话、72转移、118次显式点击、4次购买。
+训练时列表动作均匀探索；6个动作槽的次数=[13,9,16,14,13,7]。
+测试用户64512未参加训练，初始query是保温杯、学生保温杯、保温杯600毫升。
+两组各3会话、12次推荐。后续Query会随自身历史分化，这是策略作用的一部分。
+训练用户后续经常搜索减压玩具、糕点等，部分需求超出当前商家供给；
+测试用户主要继续搜索保温杯。供给限制与状态分布差异均保留，没有按效果筛选。
+
+固定设置
+同一个 transitions.npz，SHA256：
+e9cf283e61db76462d7eac17520029c9cbe95bd013ac2aa01f3228d5be5a9a79
+同一个初始化SHA256：
+804d4734bef4885a4dd4ebe8c021eadd966adb75d4b8b8a3b67356987b0ba958
+seed17，batch32，隐藏层64/64，学习率0.0003，目标网络间隔100次更新，
+每组2000次梯度更新；DQN训练和真实Customer推理均在GPU1完成。
+短期gamma=0，长期gamma=.9，未切换算法或对长期组单独调参。
+固定即时reward沿用conversion：
+.15*隐含浏览率 + .6*购买率 + .1*语义多样性
++ .05*曝光欠账改善 + .1*语义相关性。成交金额权重0。
+口径复用platform/slate_rewards.py，权重冻结在实验配置，不随默认Profile文件改变。
+不把未来预测本身写回即时reward；TD更新直接由上游DQN实现。
+两组评估总回报统一用gamma=.9，避免拿不同折扣尺度的分数互比。
+
+结果（同一用户与初始query配对）
+初始Query          短期实际折现回报  长期实际折现回报
+保温杯                0.460731          0.426444
+学生保温杯              0.484127          0.466915
+保温杯600毫升           0.416069          0.483134
+均值               0.453643          0.458831
+三会话总点击       15                18
+三会话总购买       0                 0
+
+均值约+1.14%，但两次更差、一次更好，只有一个测试用户和一个训练种子，
+不据此声称长期策略更好。购买监督稀少，测试期两组均无购买。
+最终训练TD loss：短期5.91e-6；长期3.23e-5。
+短期起点价值预测均值.247624，对应实际本次收益.182857。
+长期起点价值预测均值1.439224，对应实际会话折现回报.458831，MAE=.980393。
+低TD loss没有带来可靠的未来价值校准。
+
+可能原因与下一步边界
+固定离线数据只有72条转移，DQN的max自举会查询没有充分覆盖的状态/列表价值，
+加上训练/测试用户需求分布不同，很可能造成高估；本轮没有隔离各原因的因果贡献。
+不修改奖励、不删掉负面样例，也没有为降低预测值添加手写惩罚。
+后续适合增加真实交互覆盖，并在同一数据上比较库内现成离线算法，如DiscreteCQL；
+本轮没有运行CQL，不把它的理论性质或效果算进本次结果。
+相关问题与方法：https://arxiv.org/abs/2006.04779
+
+运行与审计
+配置：configs/slate_value_pilot.json
+依赖：configs/slate_rl_requirements.txt
+入口：experiments/slate_value_pilot.py
+服务器输出：result/slate-dqn-pilot-20261203/
+- transitions.npz / transition_refs.json：训练样本和原会话位置。
+- collect-*/runtime.sqlite、trajectory.json、model_calls.jsonl：原Agent调用与真实动作。
+- training_manifest.json、short.d3、long.d3、training/：学习设置、初始化哈希、模型和损失。
+- eval-*/：每个测试会话的完整列表、后续Query和动作。
+- comparison.json / summary.json：配对实际回报、预测值和共同指标。
+- upstream-verification.json：包源码与上游固定提交的逐文件核对。
+
+在项目目录，使用已有formal train环境：
+  PIP_CACHE_DIR=../cache/pip TMPDIR=../tmpq1 ./agent_simulation/python.sh -m pip install \
+    --no-deps --target ../environments/slate-rl-packages -r configs/slate_rl_requirements.txt
+  PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=../environments/slate-rl-packages \
+    CUDA_VISIBLE_DEVICES=<已确认空闲的GPU UUID> MEMORY_BGE_DEVICE=cpu OMP_NUM_THREADS=2 \
+    ./agent_simulation/python.sh experiments/slate_value_pilot.py \
+      --config configs/slate_value_pilot.json --output result/<新的实验目录>
+支持--phase collect/train/evaluate，训练可读取已冻结的同一数据；既有会话目录不被覆盖。
+异常保留原错误并写入Agent日志；失败不会自动切换脚本反馈。
+3项适配测试覆盖列表合法性/去重、一次排序/冻结请求、多个动作结算与终点。
+真实运行完成全部72条训练交互、4000次总梯度更新和24条测试交互。

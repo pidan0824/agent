@@ -1,0 +1,14 @@
+# Add-on packages for the existing environments/train environment (Torch 2.8).
+# Install with --no-deps into an isolated --target; do not replace the shared environment.
+d3rlpy==2.8.1
+gymnasium==1.0.0
+gym==0.26.2
+gym-notices==0.0.8
+farama-notifications==0.0.4
+h5py==3.12.1
+structlog==24.4.0
+colorama==0.4.6
+dataclasses-json==0.6.7
+marshmallow==3.23.1
+typing-inspect==0.9.0
+mypy-extensions==1.0.0

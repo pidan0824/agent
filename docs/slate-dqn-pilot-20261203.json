@@ -1,0 +1,103 @@
+{
+  "library": "d3rlpy",
+  "version": "2.8.1",
+  "commit": "4e7bba7a4c896e5e9f36774dce386f887841bb90",
+  "unmodified_core_files": {
+    "algos/qlearning/dqn.py": "0306407fb6abe865b126f30f5b584c5f377a782c8fc17fe75580eb93b20976d9",
+    "algos/qlearning/torch/dqn_impl.py": "6a38ad8e0e4bbe4688c0e3dc34208c25b0f52bf86cd4a659480fd4ddcb7d7f49",
+    "algos/qlearning/base.py": "ec0b76e9a8a15385677293d0eed3ebfe4ea75af854b2cef0d1af1a0a3d30e77e"
+  },
+  "summary": {
+    "short": {
+      "episodes": 3,
+      "requests": 12,
+      "clicks": 15,
+      "purchases": 0,
+      "mean_discounted_return": 0.45364255540056503,
+      "mean_undiscounted_return": 0.5138548533545261,
+      "mean_predicted_initial_value": 0.24762367208798727,
+      "mean_observed_own_gamma_return": 0.1828572496219866,
+      "initial_value_mae": 0.06476642246600066
+    },
+    "long": {
+      "episodes": 3,
+      "requests": 12,
+      "clicks": 18,
+      "purchases": 0,
+      "mean_discounted_return": 0.45883121734769355,
+      "mean_undiscounted_return": 0.5213374402082118,
+      "mean_predicted_initial_value": 1.4392244418462117,
+      "mean_observed_own_gamma_return": 0.45883121734769355,
+      "initial_value_mae": 0.9803932244985182
+    }
+  },
+  "training": {
+    "library": "d3rlpy",
+    "version": "2.8.1",
+    "source": "https://github.com/takuseno/d3rlpy/tree/v2.8.1",
+    "source_files": {
+      "algos/qlearning/dqn.py": "0306407fb6abe865b126f30f5b584c5f377a782c8fc17fe75580eb93b20976d9",
+      "algos/qlearning/torch/dqn_impl.py": "6a38ad8e0e4bbe4688c0e3dc34208c25b0f52bf86cd4a659480fd4ddcb7d7f49",
+      "algos/qlearning/base.py": "ec0b76e9a8a15385677293d0eed3ebfe4ea75af854b2cef0d1af1a0a3d30e77e"
+    },
+    "dataset_sha256": "e9cf283e61db76462d7eac17520029c9cbe95bd013ac2aa01f3228d5be5a9a79",
+    "transitions": 72,
+    "episodes": 18,
+    "action_counts": [
+      13,
+      9,
+      16,
+      14,
+      13,
+      7
+    ]
+  },
+  "scenes": {
+    "short": [
+      {
+        "actor": 64512,
+        "initial_query": "保温杯",
+        "return_gamma_09": 0.4607310017006361,
+        "predicted_initial_value": 0.24077357351779938,
+        "observed_own_gamma_return": 0.18508638189810184
+      },
+      {
+        "actor": 64512,
+        "initial_query": "学生保温杯",
+        "return_gamma_09": 0.4841271941893633,
+        "predicted_initial_value": 0.23417814075946808,
+        "observed_own_gamma_return": 0.19716442449113245
+      },
+      {
+        "actor": 64512,
+        "initial_query": "保温杯600毫升",
+        "return_gamma_09": 0.4160694703116957,
+        "predicted_initial_value": 0.26791930198669434,
+        "observed_own_gamma_return": 0.16632094247672552
+      }
+    ],
+    "long": [
+      {
+        "actor": 64512,
+        "initial_query": "保温杯",
+        "return_gamma_09": 0.42644435881929194,
+        "predicted_initial_value": 1.2173062562942505,
+        "observed_own_gamma_return": 0.42644435881929194
+      },
+      {
+        "actor": 64512,
+        "initial_query": "学生保温杯",
+        "return_gamma_09": 0.46691532150962156,
+        "predicted_initial_value": 1.8113046884536743,
+        "observed_own_gamma_return": 0.46691532150962156
+      },
+      {
+        "actor": 64512,
+        "initial_query": "保温杯600毫升",
+        "return_gamma_09": 0.4831339717141671,
+        "predicted_initial_value": 1.2890623807907104,
+        "observed_own_gamma_return": 0.4831339717141671
+      }
+    ]
+  }
+}
