@@ -189,6 +189,10 @@ class MainTests(unittest.TestCase):
         for flags,error in [
             (["--rerank-config","configs/platform_rerank.json"],"requires --search-backend kuaisearch"),
             (["--reward-profile","conversion"],"requires --rerank-config"),
+            (["--mmr-lambda",".5"],"--mmr-lambda requires kuaisearch"),
+            (["--search-backend","kuaisearch","--mmr-lambda","2"],"--mmr-lambda requires kuaisearch"),
+            (["--search-backend","kuaisearch","--mmr-lambda",".5","--rerank-config","unused"],
+             "Choose --mmr-lambda or --rerank-config"),
         ]:
             with tempfile.TemporaryDirectory() as folder:
                 output=Path(folder)/"run"
@@ -211,7 +215,8 @@ class MainTests(unittest.TestCase):
                 "--search-backend","kuaisearch","--platform-assets",str(asset),
                 "--rerank-config",str(PROJECT_ROOT/"configs/platform_rerank.json"),
                 "--reward-profile","diversity"])
-            def load_platform(path, *, online_policy):
+            def load_platform(path, *, online_policy, mmr_lambda):
+                self.assertIsNone(mmr_lambda)
                 self.assertIsNotNone(online_policy)
                 return RecommendationPipeline(
                     lambda c,n:[dict(item_id=i) for i in c["market_item_ids"][:n]],

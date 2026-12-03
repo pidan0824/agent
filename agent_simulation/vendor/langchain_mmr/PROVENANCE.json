@@ -1,0 +1,16 @@
+{
+  "repository": "https://github.com/langchain-ai/langchain",
+  "commit": "b93d2f7f3a0a42c455c25d346e907c6765016649",
+  "version": "langchain-core==0.3.79",
+  "files": {
+    "utils.py": {
+      "upstream_path": "libs/core/langchain_core/vectorstores/utils.py",
+      "sha256": "0fa4ade775e0d643bbddd9f0e0c3ddf2f964ae8e02de0982a5c82153371ea62d"
+    },
+    "LICENSE": {
+      "upstream_path": "LICENSE",
+      "sha256": "4ec67e4ca6e6721dba849b2ca82261597c86a61ee214bbf21416006b7b2d0478"
+    }
+  },
+  "local_modifications": []
+}

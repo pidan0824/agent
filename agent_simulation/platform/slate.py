@@ -1,4 +1,4 @@
-"""Configurable multi-objective greedy slate policy: MMR + linear UCB.
+"""Experimental multi-objective greedy slate policy with redundancy and UCB bonuses.
 
 MMR: Carbonell & Goldstein, SIGIR 1998.
 Ridge/UCB: Li et al., WWW 2010. This shared-feature, multi-reward slate
@@ -158,7 +158,7 @@ class SlateBandit:
             selected=decisions,
             eligible_sellers=list(map(int, eligible)),
             observations_before=state["predictor"]["observations"],
-            selection="deterministic_greedy_mmr_ucb",
+            selection="experimental_greedy_multiobjective_ucb",
             propensity=1.0,
         )
         return [features.ids[i] for i in selected], trace, updated

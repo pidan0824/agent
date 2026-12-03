@@ -14,6 +14,12 @@ class DPRRecall:
             len(self.item_index) == len(item_ids) == len(embeddings), "Recall index ID mismatch"
         )
 
+    def validate_coverage(self, market_ids, user_ids, history_ids):
+        missing = set(market_ids) - self.item_index.keys()
+        require(not missing,
+                f"Recall index missing {len(missing)} market products: {sorted(missing)[:10]}. "
+                "Prepare full market assets with agent_simulation.platform.prepare.")
+
     def __call__(self, context, count):
         import torch
 

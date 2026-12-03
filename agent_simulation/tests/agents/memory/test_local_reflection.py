@@ -132,7 +132,7 @@ class SummaryGeneratorTests(unittest.TestCase):
                 result = SummaryGenerator(model)(messages)
             self.assertEqual(len(self.calls), 1)
             self.assertEqual(result, {"action": "no_update", "content": "", "source_ids": []})
-            self.assertEqual(self.calls[0][0]["messages"][0], messages[0])
+            self.assertTrue(self.calls[0][0]["messages"][0]["content"].startswith(messages[0]["content"]))
 
     def test_invalid_schema_and_unavailable_sources_are_rejected(self):
         invalid = [

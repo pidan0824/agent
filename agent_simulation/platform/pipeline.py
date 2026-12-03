@@ -8,6 +8,21 @@ import numpy as np
 from agent_simulation.data.common import require
 
 
+ASSET_PATH_FIELDS = (
+    "recall_encoder",
+    "recall_vectors",
+    "recall_item_ids",
+    "ranking_checkpoint",
+    "ranking_text_encoder",
+    "ranking_items",
+    "ranking_users",
+    "ranking_item_vectors",
+    "ranking_embedding_index",
+    "item_id_map",
+    "user_id_map",
+)
+
+
 def normalize_ranking_users(users):
     """Adapt catalogue fields without modifying the pinned official collator."""
     return {
@@ -26,6 +41,17 @@ class RecommendationPipeline:
             reranker_id = online_policy.identity
         self.recall, self.ranking, self.rerank = recall, ranking, rerank
         self.identity, self.reranker_id = identity, reranker_id
+
+    def validate_coverage(self, state):
+        market_ids = set(map(int, state["products"]))
+        user_ids = set(map(int, state["customers"]))
+        history_ids = {p["item_id"] for customer in state["customers"].values()
+                       for event in customer["observed_history"] + customer["simulation_history"]
+                       for p in event["clicked_items"]}
+        for component in (self.recall, self.ranking):
+            validate = getattr(component, "validate_coverage", None)
+            if validate is not None:
+                validate(market_ids, user_ids, history_ids)
 
     def initial_state(self):
         return self.online_policy.initial_state() if self.online_policy is not None else None
@@ -100,30 +126,19 @@ class RecommendationPipeline:
         }
 
 
-def load_pipeline(manifest_path, *, rerank=None, reranker_id="identity", online_policy=None):
+def load_pipeline(manifest_path, *, rerank=None, reranker_id="identity", online_policy=None, mmr_lambda=None):
     """Load the models and product features listed in the local manifest."""
     from agent_simulation.inference import resolve_device
     from agent_simulation.platform.ranking import OfficialRanking
     from agent_simulation.platform.recall import DPRRecall
 
+    require(mmr_lambda is None or (online_policy is None and rerank is None),
+            "Choose either standard MMR or a custom/online reranker")
     path = Path(manifest_path).resolve()
     require(path.is_file(), "Missing KuaiSearch platform asset manifest: " + str(path))
     spec = json.loads(path.read_text())
     require(spec["schema"] == "kuaisearch-platform-assets-v1", "Unknown platform asset schema")
-    required = (
-        "recall_encoder",
-        "recall_vectors",
-        "recall_item_ids",
-        "ranking_checkpoint",
-        "ranking_text_encoder",
-        "ranking_items",
-        "ranking_users",
-        "ranking_item_vectors",
-        "ranking_embedding_index",
-        "item_id_map",
-        "user_id_map",
-    )
-    paths = {name: (path.parent / spec[name]).resolve() for name in required}
+    paths = {name: (path.parent / spec[name]).resolve() for name in ASSET_PATH_FIELDS}
     for name, asset in paths.items():
         require(asset.exists(), f"Missing trained/prepared platform asset {name}: {asset}")
     import torch
@@ -201,6 +216,10 @@ def load_pipeline(manifest_path, *, rerank=None, reranker_id="identity", online_
         mapping("user_id_map"),
         device=device,
     )
+    if mmr_lambda is not None:
+        from agent_simulation.platform.mmr import EmbeddingMMR
+        rerank = EmbeddingMMR(ranking, mmr_lambda)
+        reranker_id = rerank.identity
     return RecommendationPipeline(
         recall, ranking, identity=spec["identity"], rerank=rerank, reranker_id=reranker_id, online_policy=online_policy,
     )

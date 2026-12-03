@@ -1,10 +1,12 @@
-可配置平台重排与反馈闭环（2026-12-03）
+平台重排基线、实验策略与整店资源（2026-12-03）
 
 入口与模块
 配置：configs/platform_rerank.json。
 platform/reward_model.py：两维共享特征的增量 ridge 回归，只负责点击/购买收益估计和置信半径。
 platform/slate_features.py：查询、当前价格、历史类别、位置及已选列表特征；稀疏属性余弦相似度。
-platform/slate.py：Profile、MMR式逐位置选择、累计曝光机会与反馈更新。
+platform/slate.py：实验性多目标逐位置选择、累计曝光机会与反馈更新。
+platform/mmr.py：调用固定版本 LangChain 标准 MMR；不复制重写选择循环。
+platform/prepare.py：调用固定版本 KuaiSearch 原始脚本，准备完整店铺和初始化点击历史的资源。
 RecommendationPipeline仍拥有召回和原排序，只向在线策略传递当前请求、已排序候选及事务状态。
 平台学习状态不写在策略对象中，放在市场SQLite的platform_state，和市场动作一起提交。
 
@@ -18,7 +20,13 @@ https://arxiv.org/abs/1003.0146
 使用增量ridge充分统计量A、B及sqrt(x^T A^{-1}x)形式的UCB半径。
 这里是共享特征、多收益、带列表前缀的工程组合，不是原论文完整算法复现，
 也不宣称整体贪心列表策略具有原论文的regret或全局最优保证。
-只实现上述小型数学部件，复用NumPy线性代数；没有引入另一套完整推荐框架或复制外部项目源码。
+上述描述只适用于实验性多目标组合；不能用 MMR/LinUCB 的出处为整体组合效果背书。
+另外提供独立标准 MMR 基线，直接调用 LangChain core 0.3.79 原函数：
+https://github.com/langchain-ai/langchain/blob/b93d2f7f3a0a42c455c25d346e907c6765016649/libs/core/langchain_core/vectorstores/utils.py
+源码、MIT LICENSE、commit 和文件哈希位于 agent_simulation/vendor/langchain_mmr，源码未改动。
+该实现采用 query 与候选的向量余弦相关性，以及候选与已选列表的最大余弦相似度。
+适配层提供现有 BGE 的 query/title CLS 向量，并把返回下标映射成商品 ID。
+它不接受 DCN 分数作为相关性，也不优化购买或商家公平性，不能冒充四目标策略。
 
 列表与收益
 重排从已有召回候选池选择有序Top-K，该结果直接成为Customer的displayed_items。
@@ -49,7 +57,9 @@ https://arxiv.org/abs/1003.0146
   --reward-profile conversion
 可用conversion、diversity、balanced；默认采用配置内default_profile。
 配置字段只接受protocol、ridge、exploration、purchase_prior_scale、profiles、default_profile。
-不提供rerank-config时保持原排序/自定义静态重排入口；不存在自动切换策略的错误兜底。
+标准 MMR 基线使用 --mmr-lambda 0.5，和 --rerank-config 互斥。
+lambda 越大越重视语义相关性；0.5 只是可复现基线参数，未校准为最佳值。
+两者均未提供时保持原排序/自定义静态重排入口；不会在错误时自动切换策略。
 原命令行默认search-backend仍为random，启用此策略必须明确选择kuaisearch。
 运行中runtime.set_reward_profile("diversity")可以切换已配置的目标，保留预测器和累计曝光账本。
 配置身份绑定算法设置和Profile定义，重开市场时校验身份；不会静默重置不匹配的模型。
@@ -64,16 +74,58 @@ https://arxiv.org/abs/1003.0146
 策略是确定性的贪心UCB，trace中的propensity=1是给定状态下的选择概率；
 这不提供对未展示列表的离线反事实覆盖，不能据此宣称可直接做无偏OPE。
 
+完整资源准备
+服务器工作目录：/root/autodl-tmp/zhz/llm_simulation/ecommerce-agent-simulation
+本次可运行清单：result/platform-resource-repair-20261203/fullshop-assets/assets.json
+覆盖 seller 38281、9303 在 cutoff 850769 前的全部 448 件商品，以及 customer 86291
+按实际初始化规则需要的点击历史商品（此次为 0）；没有按旧索引覆盖情况裁剪市场。
+
+在工作目录运行：
+  OMP_NUM_THREADS=2 CUDA_VISIBLE_DEVICES='' ./agent_simulation/python.sh -m agent_simulation.platform.prepare \
+    --base-assets result/official-platform-simulation-20261113/assets.json \
+    --catalog data/kuaisearch/lite/source/catalog \
+    --sellers 38281 9303 --customers 86291 --cutoff 850769 \
+    --doc-encoder result/lite-5pct-quality-1k-20261112/platform/dpr/best/doc_encoder \
+    --output result/new-fullshop-assets --device cpu
+
+可配置任意实际要运行的 sellers/customers/cutoff；输出目录需为新目录。
+准备器复用 ../references/KuaiSearch 中 commit 88a545d6ada3a9a237e2b231b3321ddb83deb0a2
+的 recall/dpr/getemb.py 与 ranking/data/process.py，按固定文件哈希确认源文件。
+DPR 商品向量使用 doc_encoder，查询仍使用配对 query_encoder；不拿查询编码器代替商品编码器。
+排序标题向量继续采用原脚本的 BGE CLS、32 token、float16。
+保留原商品、用户和类目 ID，不改变预训练 embedding 表的 ID 语义。
+整个输出成功后才发布 manifest；失败保留原异常，不留下可用但不完整的资源清单。
+新建/重开市场时检查全部市场商品、用户和种子点击历史的资源覆盖，错误包含缺失数量、
+示例 ID 和准备入口；在 Agent 生成前报错，不等到首次点击历史排序才暴露。
+旧清单保留为旧实验输入，不再作为本次完整店铺运行清单。
+
+卖家记忆预算
+SummaryGenerator 复用已有 pack/compact_json，把商品资料和逐商品事实编码成共享字段表。
+新证据、历史证据、previous memory、引用 ID 和原始存储全部保留。
+模型输入给出一句表格解释，解码和记忆更新契约保持不变。
+单批依然保留原有输出预算和窗口上限；超大且无法无损装入的请求仍明确报 ContextCapacityError。
+这次修复已复现的重复字段膨胀，不承诺任意规模店铺都能塞进一个固定窗口。
+
 验证
-71项相关测试通过：
-- 70项覆盖平台新旧接口、列表关系、历史反馈更新、Profile切换、恢复、
-  当前价格冻结、重复结算拒绝、搜索与批次失败回滚、模拟Episode和默认入口。
-- 另1项直接从CLI参数走到Customer/Seller、推荐和反馈结算，确认diversity配置生效。
-真实资源演示：result/platform-slate-market-smoke-20261203。
-使用现有DPR与DCNv1权重、真实商品及价格、显式覆盖的12件商品，在CPU完成6次搜索/结算。
-30条逐商品反馈进入模型；第3次后切换Profile并重开SQLite，模型状态与曝光计数连续。
-Customer动作在该演示中是明确标注的脚本反馈，只验证工程闭环，不作为真实性或CTR提升证据。
-原全Episode尝试保存在result/platform-slate-smoke-20261203：先在卖家记忆阶段遇到输入超限。
-另外核对发现旧资产清单只覆盖部分SKU，不能直接覆盖当前按整店构造的商品全集。
-这些已有资源/记忆问题没有用扩大输入窗口、静默过滤或改写标签来掩盖。
-CLI集成已在现有小型真实Catalog与受控平台fixture中通过；真实模型部分在显式覆盖的市场子集中通过。
+155 项平台、记忆、Episode/CLI 回归测试通过。
+新增覆盖：整店和历史商品并集、缺失资源提前报错、无损还原所有记忆字段、
+剩余超限不调用模型、上游文件哈希、标准 MMR 的相关性/多样性选择及参数互斥。
+真实资源、实际 Qwen3.5-9B tokenizer、脚本 Agent 反馈的整店验证：
+result/platform-resource-repair-20261203/fullshop.py
+result/platform-resource-repair-20261203/mmr-episode.py
+实际动作是受控测试反馈，不作为 Agent 真实性或业务提升证据。
+完整两店的 3 tick Episode 已完成，448 件商品全部保留，3 次搜索/结算产生 15 条逐商品反馈，
+在线策略记录 displayed_requests=settled_requests=3、observations=15。
+25 次卖家记忆均通过实际 tokenizer 的容量检查；最重一批从 39198 降至 15753 输入 token，
+仍保留 2048 输出预算和 32768 窗口上限，初始历史保持不变。
+标准 MMR 的独立 CLI 整店 Episode 也已完成：448 件商品、1 tick、1 次搜索结算、5 条逐商品反馈；
+trace 绑定 langchain-core-0.3.79-mmr:bge-cls:lambda=0.5，未混入在线实验状态。
+运行结果及 token 计数见同目录 *-verification.json。
+
+同候选池重排对照：
+result/platform-resource-repair-20261203/rerank-comparison.json
+3 条查询分别比较原 DCN 排序、LangChain MMR(lambda=0.5)、实验 conversion/diversity。
+例如“安踏女鞋 跑步鞋”，MMR 的列表内平均余弦相似度从 0.8599 降到 0.8282，
+query 平均相似度从 0.8254 到 0.8308，但 DCN 平均分从 0.1283 降到 0.0784。
+这些是列表结构和模型分数对照，不是真实 CTR/CVR；不能据此断言哪种策略整体更优。
+三条查询的召回池分别只覆盖一家店，因而这组真实资源对照没有检验跨商家公平性。

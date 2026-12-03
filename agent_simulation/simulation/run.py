@@ -198,7 +198,13 @@ def run(args, *, load_model=None):
     require(math.isfinite(args.request_timeout) and args.request_timeout > 0,
             "Expected a finite positive request timeout")
     response_styles = resolve_response_styles(args)
+    mmr_lambda = getattr(args, "mmr_lambda", None)
+    require(mmr_lambda is None or (args.search_backend == "kuaisearch"
+                                  and 0 <= mmr_lambda <= 1),
+            "--mmr-lambda requires kuaisearch and a value in [0,1]")
     rerank_path = getattr(args, "rerank_config", None)
+    require(mmr_lambda is None or rerank_path is None,
+            "Choose --mmr-lambda or --rerank-config")
     reward_profile = getattr(args, "reward_profile", None)
     require(rerank_path is None or args.search_backend == "kuaisearch",
             "--rerank-config requires --search-backend kuaisearch")
@@ -233,7 +239,7 @@ def run(args, *, load_model=None):
                 if reward_profile is not None:
                     require(reward_profile in online_policy.config["profiles"], "Unknown reward profile")
                 report["rerank_config_sha256"] = sha256(rerank_path)
-            search_pipeline = load_pipeline(args.platform_assets, online_policy=online_policy)
+            search_pipeline = load_pipeline(args.platform_assets, online_policy=online_policy, mmr_lambda=mmr_lambda)
             search_config = {
                 "backend": "kuaisearch",
                 "candidate_size": args.candidate_size,
@@ -418,7 +424,10 @@ def parser():
         help="Manifest of trained official KuaiSearch assets; never trains or downloads",
     )
     p.add_argument("--candidate-size", type=int, default=20)
-    p.add_argument("--rerank-config", type=Path, help="Multi-objective online slate policy configuration")
+    p.add_argument("--mmr-lambda", type=float,
+                   help="Standard LangChain MMR relevance weight in [0,1]; semantic baseline")
+    p.add_argument("--rerank-config", type=Path,
+                   help="Experimental multi-objective online slate policy configuration")
     p.add_argument("--reward-profile", help="Initial named objective profile from --rerank-config")
     p.add_argument(
         "--history-retrieval",

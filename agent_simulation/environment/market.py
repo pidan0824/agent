@@ -139,6 +139,7 @@ class MarketEnvironment:
             "price_actions": [],
         }
         if search_pipeline is not None:
+            search_pipeline.validate_coverage(state)
             initial_policy = search_pipeline.initial_state()
             if initial_policy is not None:
                 state["platform_state"] = initial_policy
@@ -176,6 +177,7 @@ class MarketEnvironment:
             self.search_pipeline = search_pipeline
             if search_pipeline is not None:
                 search_pipeline.validate_state(state.get("platform_state"))
+                search_pipeline.validate_coverage(state)
             require(
                 state.get("schema") == "kuaisearch-runtime-v5",
                 "Unsupported runtime schema; create a new runtime store",

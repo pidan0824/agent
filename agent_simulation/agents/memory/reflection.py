@@ -265,7 +265,14 @@ class SummaryGenerator:
         payload = json.loads(messages[1]["content"])
         from agent_simulation.agents.memory.protocol import prepare, decode
         visible, schema, references = prepare(payload)
-        model_messages = [messages[0], {'role': 'user', 'content': json.dumps(visible, ensure_ascii=False)}]
+        from agent_simulation.agents.prompts.context_format import compact_json, pack
+        visible = pack(visible, table_paths={
+            ("profile", "products"), ("evidence", "content"),
+            ("evidence", "content", "records"), ("evidence", "content", "products"),
+        })
+        system = {**messages[0], "content": messages[0]["content"] +
+                  "\nA $table stores rows in columns order, with shared fields on every row."}
+        model_messages = [system, {'role': 'user', 'content': compact_json(visible)}]
         request, _ = prepare_request(
             model_messages, [], self.model.tokenizer, max_output_tokens=self.model.max_new_tokens
         )

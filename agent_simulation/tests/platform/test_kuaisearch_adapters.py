@@ -52,15 +52,15 @@ class Encoder:
 def ranking_fixture(model):
     processor = TrainingDataProcessor.__new__(TrainingDataProcessor)
     processor.max_history_len = 2
-    processor.user_features = {21: {"gender": "F", "age": "24-30"}}
+    processor.user_features = {i: {"gender": "F", "age": "24-30"} for i in (21,22)}
     processor.item_corpus = {
         i: {"category_level1_id": 1, "category_level2_id": 2, "category_level3_id": 3}
-        for i in [11, 12]
+        for i in [11, 12, 13, 14]
     }
-    processor.item_emb = np.array([[0.25, 0.75], [0.5, 1.0]], dtype=np.float16)
-    processor.item_id2idx = {11: 0, 12: 1}
+    processor.item_emb = np.array([[0.25, 0.75], [0.5, 1.0], [0.2,0.1], [0.4,0.8]], dtype=np.float16)
+    processor.item_id2idx = {11:0, 12:1, 13:2, 14:3}
     tokenizer = Tokenizer()
-    ranking = OfficialRanking(model, processor, Encoder(), tokenizer, {1: 11, 2: 12}, {7: 21})
+    ranking = OfficialRanking(model, processor, Encoder(), tokenizer, {1:11, 2:12, 3:13, 4:14}, {7:21, 8:22})
     return ranking, processor, tokenizer
 
 

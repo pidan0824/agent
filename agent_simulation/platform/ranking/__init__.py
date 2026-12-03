@@ -15,6 +15,26 @@ class OfficialRanking:
         self.text_model, self.tokenizer, self.device = text_model, tokenizer, device
         self.item_id_map, self.user_id_map = item_id_map, user_id_map
 
+    def validate_coverage(self, market_ids, user_ids, history_ids):
+        needed = set(market_ids) | set(history_ids)
+        missing = {i for i in needed if i not in self.item_id_map
+                   or self.item_id_map[i] not in self.processor.item_corpus
+                   or self.item_id_map[i] not in self.processor.item_id2idx}
+        missing_users = {u for u in user_ids if u not in self.user_id_map
+                         or self.user_id_map[u] not in self.processor.user_features}
+        require(not missing and not missing_users,
+                f"Ranking assets missing {len(missing)} products: {sorted(missing)[:10]}, "
+                f"users: {sorted(missing_users)}. "
+                "Prepare full market assets with agent_simulation.platform.prepare.")
+
+    def query_embedding(self, query):
+        import torch
+        batch = self.tokenizer(
+            [query], max_length=32, truncation=True, padding=True, return_tensors="pt"
+        ).to(self.device)
+        with torch.inference_mode():
+            return self.text_model(**batch).last_hidden_state[:, 0, :].cpu().numpy()
+
     def features(self, context, ids):
         """Reuse the official collator with a fresh in-memory query-vector slot."""
         import torch
@@ -33,11 +53,7 @@ class OfficialRanking:
             {self.item_id_map[i] for i in needed} <= self.processor.item_corpus.keys(),
             "Product absent from official corpus features",
         )
-        batch = self.tokenizer(
-            [context["query"]], max_length=32, truncation=True, padding=True, return_tensors="pt"
-        ).to(self.device)
-        with torch.inference_mode():
-            vector = self.text_model(**batch).last_hidden_state[:, 0, :].cpu().numpy()
+        vector = self.query_embedding(context["query"])
         # The official preprocessing stores float16 before collate converts to float32.
         processor = copy(self.processor)
         processor.query_emb = vector.astype(np.float16)
