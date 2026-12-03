@@ -37,7 +37,8 @@ Seller：涨/降/保持指示量、有符号及绝对log(新价/旧价)的经验
 距离使用 scipy.stats.wasserstein_distance，并输出原单位W1、归一化值和尺度。
 概率量按1归一化，计数按整个冻结队列的最大候选数归一化，分组共享该尺度。
 价格log变化按log(2)归一化，单位为价格翻倍幅度，可超过1，不截断尾部。
-各边际分布及分组分别报告，不擅自用一组新权重合成总Dist，也不声称已经匹配联合分布。
+诊断报告分别保留各边际分布及分组。训练总Dist使用明确的configs/grpo_population.json权重；
+采样评估逐个完整群体计算该距离后平均，不将所有候选混成一个大群体，也不声称匹配全部多维联合分布。
 每组给出样本数；小组仍报告，不新增样本筛选。
 无效输出计入覆盖率，受影响组的距离标记不可用，不伪装成未行动。
 价格保持时长暂不可得：稀疏报价观测不能证明两次观测之间连续保持原价。
@@ -47,7 +48,7 @@ Seller：涨/降/保持指示量、有符号及绝对log(新价/旧价)的经验
   PYTHONPATH="$PWD/../environments/grpo-packages" CUDA_VISIBLE_DEVICES=空闲GPU ./agent_simulation/python.sh -m experiments.grpo_pilot \
     --role customer --fit FIT_CASES_JSONL --dev DEV_CASES_JSONL \
     --model models/Qwen3.5-9B --init-adapter CUSTOMER_SFT_ADAPTER \
-    --output result/NEW_INDIVIDUAL_ONLY_RUN --steps 40 --checkpoint-steps 4 16 40
+    --output result/NEW_INDIVIDUAL_ONLY_RUN --steps 40 --checkpoint-steps 20 40
 Seller 使用独立的 --role seller 与 Seller adapter/output。
 旧的 --intent-weight、--population-weight、--reward-reference 已删除，不做旧参数兼容。
 每次新运行记录 cohort-fidelity-v1、各reward代码/配置哈希、冻结case IDs及individual_weight。
@@ -63,15 +64,16 @@ Seller 使用独立的 --role seller 与 Seller adapter/output。
 实际旧输出已用新指标重新评估，另存 result/fidelity-distribution-audit-20261203/。
 这是重评估，不是新reward训练收益。
 旧40步实验 result/grpo-agent-aligned-40step-20261203/ 保留原始配置、指标和记录；
-其执行源代码属于本次修改前的提交0afc61c。正在收尾的旧进程没有重启或热切换奖励。
-新对照实验已启动：result/grpo-joint-control-20261203/。
-两角色分别运行 individual(1.0) 与joint(0.5)，均40步、保存并评估20/40步。
+其执行源代码属于本次修改前的提交0afc61c，原始记录没有重写。
+新对照实验：result/grpo-joint-control-20261203/。
+Customer individual(1.0)与joint(0.5)均完成40步，保存并评估20/40步；Seller两组由用户取消，未启动。
+最终结果见grpo-customer-joint-results-20261203.txt，原调度已停止，不会自动启动Seller。
 只改变individual_weight，冻结fit/dev、初始SFT、seed、LR、解码及群体目标配置。
 群体项在两组均计算并记录；对照组不把它加入reward，便于核查计算和采样一致。
 配置中每项指标等权，总体/指定分组各占一半，组内按样本数加权；
 这是训练前声明的小规模对照设置，不是已调优的权重。
 比较入口：
-  ./agent_simulation/python.sh -m experiments.grpo_compare --runs result/grpo-joint-control-20261203
+  ./agent_simulation/python.sh -m experiments.grpo_compare --runs result/grpo-joint-control-20261203 --role customer
 它核对除lambda/output外的设置、初始生成及首个训练群体的token完全一致，再报告个体分数与分布距离。
 无效动作不冒充未行动；出现不完整有效群体时，该群体population credit记0并明确标记不可用，不删除样本。
 

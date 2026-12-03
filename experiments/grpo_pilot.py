@@ -104,8 +104,8 @@ def train(args):
     initial_config = json.loads((args.init_adapter.parent/"run_config.json").read_text())
     previous_sft = read_rows(initial_config["options"]["input"])
     previous_ids = {(r["stage"], str(r["source_request_id"])) for r in previous_sft}
-    require(not {(c["stage"],str(c["source_request_id"])) for c in fit} & previous_ids,
-            "Use fit cases not seen by the starting SFT adapter; memorized groups may have zero advantage")
+    require(not {(c["stage"],str(c["source_request_id"])) for c in fit+dev} & previous_ids,
+            "Fit and dev cases must be unseen by the starting SFT adapter")
     require(source["base_config_sha256"] == sha256(args.model/"config.json"), "Base config differs from SFT")
     from agent_simulation.training.trajectory import base_weight_digest, adapter_digest
     require(source["base_weight_sha256"] == base_weight_digest(args.model), "Base weights differ from SFT")

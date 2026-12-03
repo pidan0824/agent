@@ -1,8 +1,8 @@
 GRPO 实现与解释质量复核（2026-12-03）
 
 范围
-训练：result/grpo-joint-control-20261203，Customer/Seller × 个体/联合奖励，正在串行运行。
-本文件不是四组最终效果报告，最终指标以各组 report.json 和 both-comparison.json 为准。
+训练：result/grpo-joint-control-20261203，Customer两组已完成；Seller两组由用户取消，未启动。
+本文件记录初步诊断；最终指标与后续固定面板复核见grpo-customer-joint-results-20261203.txt及customer-comparison.json。
 质量复核模型：gpt-6.1-sol。只读精读 Customer 4 个案例的 7 条输出、Seller 3 个案例的 3 条输出。
 Customer 来自本轮 individual 的 step-0/rollouts；Seller 来自旧轮 grpo-agent-aligned-40step-20261203。
 这是定向诊断抽样，不能据此估算总体错误率，也不能称为本轮联合奖励质量结果。
@@ -26,7 +26,7 @@ Seller seller:29897:1571227:306731（旧轮）：从价格推断重量，并把�
 当前工程修改
 对照脚本补齐奖励实现/配置身份、冻结实验设计与开发集hash比较，防止同路径数据变化被漏掉。
 训练数据、开发数据和群体配置的当前哈希与实验manifest一致。
-正在训练的提示词、奖励、模型、采样和优化配置不改变。
+本轮Customer训练保持原冻结请求、奖励、模型、采样和优化配置；默认提示词的新修订另见prompt-refinement-20261203.txt。
 
 后续优先级
 1. 四组结束后，用相同案例对齐比较最终解释，区分旧有错误与训练后变化。
