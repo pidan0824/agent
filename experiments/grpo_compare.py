@@ -16,17 +16,21 @@ def tokens_digest(path,limit=None):
 
 def compare_role(root,role):
     paths={arm:root/role/arm for arm in ["individual","joint"]}
-    reports={};configs={};designs={}
+    reports={};configs={};designs={};reward_ids={}
     for arm,path in paths.items():
         require(json.loads((path/"status.json").read_text())==dict(status="complete",steps=40),
                 f"Run incomplete: {path}")
         reports[arm]=json.loads((path/"report.json").read_text())
         configs[arm]=json.loads((path/"run_config.json").read_text())
         designs[arm]=json.loads((path/"design.json").read_text())
+        reward_ids[arm]={k:v for k,v in json.loads((path/"reward_identity.json").read_text()).items() if k!="individual_weight"}
     require(configs["individual"]["identity"]==configs["joint"]["identity"],"Initial model or training data differ")
     options=[{k:v for k,v in configs[a]["options"].items() if k not in ["output","individual_weight"]}
              for a in paths]
     require(options[0]==options[1],"Training settings differ beyond reward mixture")
+    require(reward_ids["individual"]==reward_ids["joint"],"Reward implementation or distribution specification differs")
+    frozen_designs=[{k:v for k,v in designs[a].items() if k!="individual_weight"} for a in paths]
+    require(frozen_designs[0]==frozen_designs[1],"Frozen cohorts, evaluation data or experiment design differ")
     weights={a:configs[a]["options"]["individual_weight"] for a in paths}
     require(weights==dict(individual=1.,joint=.5),"Unexpected reward mixture")
     before_same=all(tokens_digest(paths["individual"]/f"step-0-{part}-{decoding}.jsonl")==
