@@ -184,3 +184,53 @@ class MainTests(unittest.TestCase):
                 state = json.loads(db.execute("SELECT value FROM state WHERE id=1").fetchone()[0])
                 self.assertEqual({p["seller_id"] for p in state["products"].values()}, {6, 85})
                 self.assertEqual(set(state["initial_seller_memory"]), {"6", "85"})
+
+    def test_online_rerank_flags_require_the_matching_backend(self):
+        for flags,error in [
+            (["--rerank-config","configs/platform_rerank.json"],"requires --search-backend kuaisearch"),
+            (["--reward-profile","conversion"],"requires --rerank-config"),
+        ]:
+            with tempfile.TemporaryDirectory() as folder:
+                output=Path(folder)/"run"
+                args=parser().parse_args(["--catalog","unused","--model","unused","--output",str(output),
+                                          "--customers","1",*flags])
+                with self.assertRaisesRegex(ValueError,error): run(args)
+                self.assertFalse(output.exists())
+
+    def test_cli_profile_reaches_agents_and_settlement(self):
+        from types import SimpleNamespace
+        from agent_simulation.platform.pipeline import RecommendationPipeline
+        from agent_simulation.agents.prompts.customer import decode_input
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder); asset=root/"assets.json";asset.write_text("{}")
+            output=root/"episode"
+            args=parser().parse_args([
+                "--catalog",str(PROJECT_ROOT/"data/kuaisearch/lite/source/catalog"),
+                "--model","fixture","--output",str(output),"--sellers","6","85","--customers","1",
+                "--ticks","2","--fixed-horizon","--history-retrieval","structured","--top-k","2",
+                "--search-backend","kuaisearch","--platform-assets",str(asset),
+                "--rerank-config",str(PROJECT_ROOT/"configs/platform_rerank.json"),
+                "--reward-profile","diversity"])
+            def load_platform(path, *, online_policy):
+                self.assertIsNotNone(online_policy)
+                return RecommendationPipeline(
+                    lambda c,n:[dict(item_id=i) for i in c["market_item_ids"][:n]],
+                    lambda c,ids:[.8]*len(ids),identity="fixture:entry",online_policy=online_policy)
+            def complete(request, *, call_id):
+                if "memory_generation_method" in request or request["agent_role"]=="seller":
+                    value=fixture_decision(request)
+                elif request["decision_stage"]=="query":
+                    value={"query":"杯子"}
+                else:
+                    view=decode_input(next(m["content"] for m in request["messages"] if m["role"]=="user"))
+                    value=dict(clicked_item_ids=[],purchased_item_ids=[view["displayed_items"][0]["item_id"]])
+                return dict(role="assistant",content=json.dumps(value),tool_calls=[])
+            model=SimpleNamespace(generator_id="fixture",tokenizer=TokenizerFixture(),
+                                  max_new_tokens=256,complete=complete)
+            with patch("agent_simulation.platform.pipeline.load_pipeline",side_effect=load_platform), redirect_stdout(io.StringIO()):
+                run(args,load_model=lambda _: (model,dict(backend="fixture")))
+            state=json.loads((output/"final_state.json").read_text())
+            self.assertEqual(state["platform_state"]["profile"],"diversity")
+            self.assertEqual(state["platform_state"]["settled_requests"],2)
+            self.assertEqual(state["platform_state"]["predictor"]["observations"],4)
+            self.assertEqual(sum(f["purchase_records"] for f in state["feedback"]),2)

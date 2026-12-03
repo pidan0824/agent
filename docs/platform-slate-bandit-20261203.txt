@@ -1,0 +1,79 @@
+可配置平台重排与反馈闭环（2026-12-03）
+
+入口与模块
+配置：configs/platform_rerank.json。
+platform/reward_model.py：两维共享特征的增量 ridge 回归，只负责点击/购买收益估计和置信半径。
+platform/slate_features.py：查询、当前价格、历史类别、位置及已选列表特征；稀疏属性余弦相似度。
+platform/slate.py：Profile、MMR式逐位置选择、累计曝光机会与反馈更新。
+RecommendationPipeline仍拥有召回和原排序，只向在线策略传递当前请求、已排序候选及事务状态。
+平台学习状态不写在策略对象中，放在市场SQLite的platform_state，和市场动作一起提交。
+
+方法来源及适配范围
+MMR：Carbonell & Goldstein, SIGIR 1998。
+https://www.cs.cmu.edu/afs/cs/Web/People/jgc/publication/MMR_DiversityBased_Reranking_SIGIR_1998.pdf
+按原公式使用max_{j in 已选列表} similarity(i,j)衡量冗余，每选入一件重新计算候选边际值。
+相似度是标题词元、类目和有效品牌的二值特征余弦，不声称是语义模型。
+LinUCB：Li, Chu, Langford & Schapire, WWW 2010。
+https://arxiv.org/abs/1003.0146
+使用增量ridge充分统计量A、B及sqrt(x^T A^{-1}x)形式的UCB半径。
+这里是共享特征、多收益、带列表前缀的工程组合，不是原论文完整算法复现，
+也不宣称整体贪心列表策略具有原论文的regret或全局最优保证。
+只实现上述小型数学部件，复用NumPy线性代数；没有引入另一套完整推荐框架或复制外部项目源码。
+
+列表与收益
+重排从已有召回候选池选择有序Top-K，该结果直接成为Customer的displayed_items。
+每个候选的特征包括：原排序分数、当前价格相对候选中位数、价格是否已知、
+位置attention、与已选列表最大相似度、已选列表同商家占比、
+当前市场内可识别历史的类目关联、query标题词元覆盖。
+点击标签采用“点击或购买”，与已约定的购买隐含浏览语义一致；原日志点击仍原样保存。
+购买标签单独记录。两个预测头独立更新，返回有界收益估计，不作为Agent动作分布。
+冷启动点击均值取原排序分，购买均值取purchase_prior_scale乘原排序分，均为显式可配置先验。
+先验不是已有购买率模型的校准结果；实际反馈逐步更新两头的残差估计。
+业务预估、MMR novelty和公平边际收益采用固定定义，Profile权重非负且和为1。
+探索项为exploration*(w_click+w_purchase)*置信半径；固定可计算指标不增加探索项。
+
+公平性定义
+每个位置曝光权重d_j=1/log2(j+2)，j从0开始。
+一次请求的总位置曝光机会，在当前候选池出现的商家间均分，累计到target_exposure。
+已经展示的列表立即计入exposure，包括尚未结算的请求。
+候选公平收益是将其放入当前槽位后，该商家绝对曝光欠账的减少量，除以槽位曝光权重，
+再映射到[0,1]。因此同一商家已占用前面位置会影响后面位置的选择。
+这是显式、柔性的候选机会均分目标，不是全市场商家等曝光或FairCo理论保证；
+商品库存、召回覆盖和不同位置曝光权重会限制可实现的均衡程度。
+
+配置与使用
+在原运行命令中添加：
+  --search-backend kuaisearch
+  --platform-assets <覆盖当前市场商品及用户的已有资源清单>
+  --rerank-config configs/platform_rerank.json
+  --reward-profile conversion
+可用conversion、diversity、balanced；默认采用配置内default_profile。
+配置字段只接受protocol、ridge、exploration、purchase_prior_scale、profiles、default_profile。
+不提供rerank-config时保持原排序/自定义静态重排入口；不存在自动切换策略的错误兜底。
+原命令行默认search-backend仍为random，启用此策略必须明确选择kuaisearch。
+运行中runtime.set_reward_profile("diversity")可以切换已配置的目标，保留预测器和累计曝光账本。
+配置身份绑定算法设置和Profile定义，重开市场时校验身份；不会静默重置不匹配的模型。
+纯函数形式的旧自定义rerank接口仍可使用，但和online_policy互斥，不会重复重排。
+
+反馈与恢复
+显示时冻结每个选中商品的特征、位置、预测分项、探索项、Profile及权重。
+结算时使用当时冻结的特征更新两头，而不是使用结算时可能已改变的价格或列表。
+已展示后切换Profile，待结算请求仍保留其原Profile审计信息；更新学习的是未加权原始行为。
+同一request的重复结算被现有pending契约拒绝；批次任一结算失败会回滚整个批次模型与市场状态。
+异常由现有调用审计记录，错误信息保留；后续可以在修复原因后重新提交原待结算请求。
+策略是确定性的贪心UCB，trace中的propensity=1是给定状态下的选择概率；
+这不提供对未展示列表的离线反事实覆盖，不能据此宣称可直接做无偏OPE。
+
+验证
+71项相关测试通过：
+- 70项覆盖平台新旧接口、列表关系、历史反馈更新、Profile切换、恢复、
+  当前价格冻结、重复结算拒绝、搜索与批次失败回滚、模拟Episode和默认入口。
+- 另1项直接从CLI参数走到Customer/Seller、推荐和反馈结算，确认diversity配置生效。
+真实资源演示：result/platform-slate-market-smoke-20261203。
+使用现有DPR与DCNv1权重、真实商品及价格、显式覆盖的12件商品，在CPU完成6次搜索/结算。
+30条逐商品反馈进入模型；第3次后切换Profile并重开SQLite，模型状态与曝光计数连续。
+Customer动作在该演示中是明确标注的脚本反馈，只验证工程闭环，不作为真实性或CTR提升证据。
+原全Episode尝试保存在result/platform-slate-smoke-20261203：先在卖家记忆阶段遇到输入超限。
+另外核对发现旧资产清单只覆盖部分SKU，不能直接覆盖当前按整店构造的商品全集。
+这些已有资源/记忆问题没有用扩大输入窗口、静默过滤或改写标签来掩盖。
+CLI集成已在现有小型真实Catalog与受控平台fixture中通过；真实模型部分在显式覆盖的市场子集中通过。

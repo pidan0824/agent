@@ -198,6 +198,12 @@ def run(args, *, load_model=None):
     require(math.isfinite(args.request_timeout) and args.request_timeout > 0,
             "Expected a finite positive request timeout")
     response_styles = resolve_response_styles(args)
+    rerank_path = getattr(args, "rerank_config", None)
+    reward_profile = getattr(args, "reward_profile", None)
+    require(rerank_path is None or args.search_backend == "kuaisearch",
+            "--rerank-config requires --search-backend kuaisearch")
+    require(reward_profile is None or rerank_path is not None,
+            "--reward-profile requires --rerank-config")
     require(not args.output.exists(), "Use a new output directory for each independent run")
     args.output.mkdir(parents=True)
     report = {
@@ -220,7 +226,14 @@ def run(args, *, load_model=None):
             from agent_simulation.platform.pipeline import load_pipeline
 
             require(args.platform_assets is not None, "KuaiSearch requires --platform-assets")
-            search_pipeline = load_pipeline(args.platform_assets)
+            online_policy = None
+            if rerank_path is not None:
+                from agent_simulation.platform.slate import SlateBandit
+                online_policy = SlateBandit.load(rerank_path)
+                if reward_profile is not None:
+                    require(reward_profile in online_policy.config["profiles"], "Unknown reward profile")
+                report["rerank_config_sha256"] = sha256(rerank_path)
+            search_pipeline = load_pipeline(args.platform_assets, online_policy=online_policy)
             search_config = {
                 "backend": "kuaisearch",
                 "candidate_size": args.candidate_size,
@@ -271,6 +284,8 @@ def run(args, *, load_model=None):
             search_config=search_config,
             search_pipeline=search_pipeline,
         )
+        if reward_profile is not None:
+            runtime.set_reward_profile(reward_profile)
         if args.history_retrieval == "bge":
             runtime.inputs.use_semantic_history()
         else:
@@ -403,6 +418,8 @@ def parser():
         help="Manifest of trained official KuaiSearch assets; never trains or downloads",
     )
     p.add_argument("--candidate-size", type=int, default=20)
+    p.add_argument("--rerank-config", type=Path, help="Multi-objective online slate policy configuration")
+    p.add_argument("--reward-profile", help="Initial named objective profile from --rerank-config")
     p.add_argument(
         "--history-retrieval",
         choices=("structured", "bge"),

@@ -138,6 +138,10 @@ class MarketEnvironment:
             "feedback": [],
             "price_actions": [],
         }
+        if search_pipeline is not None:
+            initial_policy = search_pipeline.initial_state()
+            if initial_policy is not None:
+                state["platform_state"] = initial_policy
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         with closing(sqlite3.connect(path)) as db, db:
             db.execute(
@@ -170,6 +174,8 @@ class MarketEnvironment:
             state = self.snapshot()
             self.validate_pipeline(state["search_config"], search_pipeline)
             self.search_pipeline = search_pipeline
+            if search_pipeline is not None:
+                search_pipeline.validate_state(state.get("platform_state"))
             require(
                 state.get("schema") == "kuaisearch-runtime-v5",
                 "Unsupported runtime schema; create a new runtime store",
@@ -218,6 +224,15 @@ class MarketEnvironment:
     @property
     def revision(self):
         return self.store.revision
+
+    def set_reward_profile(self, name):
+        """Switch the objective while retaining predictor statistics and exposure history."""
+        require(self.search_pipeline is not None, "No platform pipeline configured")
+        with self.store.transaction():
+            state = self.snapshot()
+            state["platform_state"] = self.search_pipeline.set_profile(state.get("platform_state"), name)
+            self.store.write(state)
+        return dict(profile=name, reranker_id=self.search_pipeline.reranker_id)
 
     def start_episode(self, clock):
         with self.store.transaction():

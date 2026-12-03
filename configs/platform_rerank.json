@@ -1,0 +1,27 @@
+{
+  "protocol": "contextual-slate-v1",
+  "ridge": 1,
+  "exploration": 0.1,
+  "purchase_prior_scale": 0.05,
+  "default_profile": "conversion",
+  "profiles": {
+    "conversion": {
+      "click": 0.2,
+      "purchase": 0.6,
+      "diversity": 0.1,
+      "fairness": 0.1
+    },
+    "diversity": {
+      "click": 0.2,
+      "purchase": 0.1,
+      "diversity": 0.5,
+      "fairness": 0.2
+    },
+    "balanced": {
+      "click": 0.3,
+      "purchase": 0.3,
+      "diversity": 0.2,
+      "fairness": 0.2
+    }
+  }
+}

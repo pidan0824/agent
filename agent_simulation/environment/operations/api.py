@@ -207,4 +207,4 @@ def dispatch(runtime, state, role, actor, owned, name, args):
     if name == "submit_prices":
         return market_actions.submit_prices(state, actor, owned, args)
     require(name == "submit_response", "Unknown tool dispatch")
-    return market_actions.submit_response(state, actor, args)
+    return market_actions.submit_response(state, actor, args, search_pipeline=runtime.search_pipeline)

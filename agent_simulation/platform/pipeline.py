@@ -17,13 +17,38 @@ def normalize_ranking_users(users):
 
 
 class RecommendationPipeline:
-    def __init__(self, recall, ranking, *, identity, rerank=None, reranker_id="identity"):
+    def __init__(self, recall, ranking, *, identity, rerank=None, reranker_id="identity", online_policy=None):
         require(bool(identity) and bool(reranker_id), "Platform component identities are required")
         require(rerank is None or reranker_id != "identity", "Custom reranker requires an explicit ID")
+        require(online_policy is None or rerank is None, "Choose one reranking policy")
+        self.online_policy = online_policy
+        if online_policy is not None:
+            reranker_id = online_policy.identity
         self.recall, self.ranking, self.rerank = recall, ranking, rerank
         self.identity, self.reranker_id = identity, reranker_id
 
-    def search(self, context, candidate_size, top_k):
+    def initial_state(self):
+        return self.online_policy.initial_state() if self.online_policy is not None else None
+
+    def validate_state(self, state):
+        if self.online_policy is not None:
+            require(state is not None, "Online reranking state is missing")
+            self.online_policy.validate_state(state)
+
+    def set_profile(self, state, name):
+        require(self.online_policy is not None, "No online reranker configured")
+        return self.online_policy.set_profile(state, name)
+
+    def observe(self, state, trace, action):
+        if self.online_policy is None:
+            return None
+        updated, receipt = self.online_policy.observe(state, trace["online_decision"], action)
+        state.clear()
+        state.update(updated)
+        return receipt
+
+    def search(self, context, candidate_size, top_k, *, policy_state=None):
+        """Update only caller-owned transactional state; the pipeline owns no learned state."""
         require(
             type(top_k) is int and type(candidate_size) is int and 0 < top_k <= candidate_size,
             "Invalid platform candidate or Top-K size",
@@ -47,18 +72,26 @@ class RecommendationPipeline:
         )
         ranked = [dict(row, ranking_score=score) for row, score in zip(recalled, scores)]
         ranked.sort(key=lambda row: (-row["ranking_score"], row["item_id"]))
-        if self.rerank is None:
+        policy_trace, updated = None, None
+        if self.online_policy is not None:
+            self.validate_state(policy_state)
+            selected, policy_trace, updated = self.online_policy.select(context, ranked, top_k, policy_state)
+        elif self.rerank is None:
             selected = [row["item_id"] for row in ranked[:top_k]]
         else:
             selected = list(self.rerank(deepcopy(context), deepcopy(ranked), top_k))
-            selected_ids = set(selected)
-            require(
-                len(selected) == min(top_k, len(ids))
-                and len(selected_ids) == len(selected)
-                and selected_ids <= candidates,
-                "Re-ranking must return an ordered Top-K from candidates",
-            )
+        selected_ids = set(selected)
+        require(
+            len(selected) == min(top_k, len(ids))
+            and len(selected_ids) == len(selected)
+            and selected_ids <= candidates,
+            "Re-ranking must return an ordered Top-K from candidates",
+        )
+        if updated is not None:
+            policy_state.clear()
+            policy_state.update(updated)
         return selected, {
+            **({"online_decision": policy_trace} if policy_trace is not None else {}),
             "pipeline_id": self.identity,
             "reranker_id": self.reranker_id,
             "recall": recalled,
@@ -67,7 +100,7 @@ class RecommendationPipeline:
         }
 
 
-def load_pipeline(manifest_path, *, rerank=None, reranker_id="identity"):
+def load_pipeline(manifest_path, *, rerank=None, reranker_id="identity", online_policy=None):
     """Load the models and product features listed in the local manifest."""
     from agent_simulation.inference import resolve_device
     from agent_simulation.platform.ranking import OfficialRanking
@@ -169,5 +202,5 @@ def load_pipeline(manifest_path, *, rerank=None, reranker_id="identity"):
         device=device,
     )
     return RecommendationPipeline(
-        recall, ranking, identity=spec["identity"], rerank=rerank, reranker_id=reranker_id,
+        recall, ranking, identity=spec["identity"], rerank=rerank, reranker_id=reranker_id, online_policy=online_policy,
     )

@@ -72,7 +72,8 @@ def search_market(state, actor, query, search_index, pipeline):
     backend = state["search_config"]["backend"]
     if backend == "kuaisearch":
         ids, trace = pipeline.search(
-            request_context(state, actor, query), state["search_config"]["candidate_size"], state["top_k"]
+            request_context(state, actor, query), state["search_config"]["candidate_size"], state["top_k"],
+            policy_state=state.get("platform_state")
         )
         return ids, {"backend": "kuaisearch_recall_ranking_reranking", "platform_trace": trace}
     if backend == "random":

@@ -93,7 +93,7 @@ def exit_customer(state, actor):
     return {"action": "exit", **event}
 
 
-def submit_response(state, actor, args):
+def submit_response(state, actor, args, *, search_pipeline=None):
     require_open_market(state)
     require(str(actor) in state["pending"], "No pending displayed list")
     request = state["pending"][str(actor)]
@@ -116,7 +116,7 @@ def submit_response(state, actor, args):
     state["customers"][str(actor)]["simulation_history"].append(event)
     if "clock" in state:
         event.update(search_time=request["logical_time"], settled_time=state["clock"]["time"])
-    for p in request["displayed_items"]:
+    for position, p in enumerate(request["displayed_items"]):
         state["feedback"].append(
             {
                 "item_id": p["item_id"],
@@ -126,6 +126,7 @@ def submit_response(state, actor, args):
                 "settled_step": state["simulation_step"],
                 "price_raw": p["price_raw"],
                 "price_status": "observed" if p["price_raw"] is not None else p["price_status"],
+                "position": position,
                 "exposure_records": 1,
                 "click_records": int(p["item_id"] in response["clicked_item_ids"]),
                 "purchase_records": int(p["item_id"] in response["purchased_item_ids"]),
@@ -136,8 +137,13 @@ def submit_response(state, actor, args):
             state["feedback"][-1].update(
                 search_time=request["logical_time"], settled_time=state["clock"]["time"]
             )
+    platform_update = None
+    if search_pipeline is not None:
+        platform_update = search_pipeline.observe(
+            state.get("platform_state"), request["platform_trace"], response)
     del state["pending"][str(actor)]
     return {
+        **({"platform_update": platform_update} if platform_update is not None else {}),
         "settled_step": state["simulation_step"],
         "request_id": request["request_id"],
         **response,
