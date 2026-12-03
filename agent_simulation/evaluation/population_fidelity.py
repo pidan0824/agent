@@ -107,6 +107,13 @@ def _distribution(cases, by_id, normalizers):
     return dict(cases=len(cases),complete_outputs=bool(complete),metrics=metrics)
 
 
+def distribution_normalizers(cases):
+    if cases[0]["stage"] == "response":
+        scale = max(len(c["candidate_item_ids"]) for c in cases)
+        return {key: scale for key in ("logged_click_count", "viewed_count", "purchase_count")}
+    return {key: math.log(2) for key in ("log_price_change", "absolute_log_change")}
+
+
 def cohort_report(cases, rows):
     require(cases and len({c["case_id"] for c in cases}) == len(cases), "Unique cohort cases required")
     require(len({c["stage"] for c in cases}) == 1, "Report roles separately")
@@ -116,12 +123,7 @@ def cohort_report(cases, rows):
         require(row["case_id"] in case_ids, "Unknown prediction case")
         by_id[row["case_id"]].append(row)
     require(set(by_id) == case_ids, "Missing cohort predictions")
-    normalizers = {}
-    if cases[0]["stage"] == "response":
-        count_scale = max(len(c["candidate_item_ids"]) for c in cases)
-        normalizers = {k: count_scale for k in ("logged_click_count", "viewed_count", "purchase_count")}
-    else:
-        normalizers = {k: math.log(2) for k in ("log_price_change", "absolute_log_change")}
+    normalizers = distribution_normalizers(cases)
     partitions = defaultdict(list)
     for case in cases:
         for key, value in strata(case).items():

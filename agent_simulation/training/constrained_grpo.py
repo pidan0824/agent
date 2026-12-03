@@ -30,8 +30,10 @@ def constrained_logps(logits, token_ids, allowed, temperature, compute_entropy=F
 
 
 class SchemaPolicy:
-    def __init__(self, tokenizer, cases, max_new_tokens):
+    def __init__(self, tokenizer, cases, max_new_tokens, sampling_batch_size=8):
         from lmformatenforcer.integrations.transformers import build_token_enforcer_tokenizer_data
+        require(sampling_batch_size > 0, "Positive sampling batch size required")
+        self.sampling_batch_size = sampling_batch_size
         self.tokenizer = tokenizer
         self.max_new_tokens = max_new_tokens
         self.tokens = build_token_enforcer_tokenizer_data(tokenizer)
@@ -73,6 +75,13 @@ class SchemaPolicy:
         return np.unpackbits(self._support_cache[key], axis=-1, count=vocab_size).astype(bool)
 
     def sample(self, model, prompts, *, temperature=None):
+        require(prompts, "No prompts supplied")
+        return [completion
+                for start in range(0, len(prompts), self.sampling_batch_size)
+                for completion in self._sample_batch(model, prompts[start:start+self.sampling_batch_size],
+                                                     temperature=temperature)]
+
+    def _sample_batch(self, model, prompts, *, temperature=None):
         """Same Agent parser; stochastic for GRPO, greedy for deployment evaluation."""
         require(prompts, "No prompts supplied")
         width = max(map(len, prompts))

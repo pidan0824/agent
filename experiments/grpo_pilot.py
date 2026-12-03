@@ -14,6 +14,7 @@ from agent_simulation.inference.requests import load_tokenizer, prompt_tokens
 from agent_simulation.inference.local.checkpoints import adapter_training_identity
 from agent_simulation.evaluation.population_fidelity import cohort_report
 from agent_simulation.training.realism_rewards import score, direction
+from agent_simulation.training.population_rewards import PopulationObjective, joint_scores
 
 
 def read_rows(path):
@@ -62,7 +63,7 @@ def generate(model, policy, cases, count, args, phase, *, greedy=False):
     return rows
 
 
-def evaluate(model, policy, fit, dev, args, phase):
+def evaluate(model, policy, fit, dev, args, phase, objectives):
     report = {}
     for partition, cases in [("fit", fit), ("dev", dev)]:
         for decoding, count in [("greedy", 1), ("sample", 4 if partition == "fit" else 2)]:
@@ -73,6 +74,7 @@ def evaluate(model, policy, fit, dev, args, phase):
                 "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows))
             report.setdefault(decoding, {})[partition] = {
                 **cohort_report(cases, rows),
+                "population_objective": objectives[partition].report(rows),
                 "eos_rate": float(np.mean([r["eos"] for r in rows])),
             }
     write_report(args.output / (phase + "-metrics.json"), report)
@@ -110,57 +112,71 @@ def train(args):
     require(args.eval_batch_size > 0, "Positive evaluation batch size required")
     require(args.steps > 0 and all(0 < step <= args.steps for step in args.checkpoint_steps),
             "Checkpoints must lie within training")
+    require(0 <= args.individual_weight <= 1, "Individual weight outside [0,1]")
+    population_config = json.loads(args.population_config.read_text())
+    require(population_config["protocol"] == "cohort-fidelity-v1", "Unsupported population configuration")
+    spec = population_config["roles"][args.role]
+    objectives = {part: PopulationObjective(cases, spec) for part,cases in [("fit",fit),("dev",dev)]}
     args.output.mkdir(parents=True)
     identity = {key: source[key] for key in ("role", "model", "base_config_sha256",
                                              "base_weight_sha256", "tokenizer_sha256")}
     identity.update(format="grpo-frozen-context-v1", mode="grpo", response_style="cot",
                     initial_adapter_sha256=adapter_digest(args.init_adapter),
                     input_sha256=sha256(args.fit), selected_case_ids=[c["case_id"] for c in fit],
-                    records=len(fit), reward_protocol="individual-fidelity-v1", source_split="train")
+                    records=len(fit), reward_protocol="cohort-fidelity-v1", source_split="train")
     write_report(args.output/"run_config.json", dict(identity=identity, options={k:str(v) if isinstance(v,Path) else v for k,v in vars(args).items()}))
     tokenizer = load_tokenizer(str(args.model), local_files_only=True)
     tokenizer.padding_side = "left"
     for case in fit+dev:
         require(len(prompt_tokens(case["student_request"]["messages"], [], tokenizer)) + args.max_new_tokens <= 32768,
                 f"Input capacity exceeded: {case['case_id']}")
-    policy = SchemaPolicy(tokenizer, fit+dev, args.max_new_tokens)
+    policy = SchemaPolicy(tokenizer, fit+dev, args.max_new_tokens, sampling_batch_size=args.eval_batch_size)
     write_report(args.output / "reward_identity.json", dict(
         code_sha256=sha256(Path("agent_simulation/training/realism_rewards.py")),
-        protocol="individual-fidelity-v1", individual_weight=1.,
-        population_scope="evaluation_only"))
+        population_code_sha256=sha256(Path("agent_simulation/training/population_rewards.py")),
+        distribution_code_sha256=sha256(Path("agent_simulation/evaluation/population_fidelity.py")),
+        population_config_sha256=sha256(args.population_config),
+        protocol="cohort-fidelity-v1", individual_weight=args.individual_weight,
+        population_spec=objectives["fit"].spec,
+        population_scope="Current-rollout conditional cohort credit; lambda=1 is the matched control"))
     write_report(args.output/"design.json", dict(
         train_ids=[c["case_id"] for c in fit], dev_ids=[c["case_id"] for c in dev],
         fit_sha256=sha256(args.fit), dev_sha256=sha256(args.dev),
         trainer="huggingface/trl0.29.1 GRPOTrainer + Agent grammar probability adapter", grouped_generations=4,
+        generation_batch_size=len(fit)*4, gradient_accumulation_steps=8,
+        population_config_sha256=sha256(args.population_config), population_spec=objectives["fit"].spec,
         decoding="QwenLocal LM Format Enforcer; same legal support for sampling/current/old/reference",
         evaluation="Primary greedy like default Agent; separate fixed-seed temperature0.9 diagnostic; same batch layout at every checkpoint",
         checkpoints=args.checkpoint_steps,
         sampling="Fixed scene-balanced pilot cohorts; not representative natural population",
-        population="Grouped empirical Wasserstein distances; independent evaluation only",
-        individual_weight=1.,
+        population="Current-rollout candidate replacement credit for weighted grouped Wasserstein distance",
+        individual_weight=args.individual_weight,
         policy_response="Future evaluation with observed A/B or credible quasi-experimental supervision",
         scope="New fit cases absent from starting SFT; dev cases excluded from rewards/updates"))
     set_seed(args.seed)
     model = load_base_model(SimpleNamespace(model=args.model,dtype="bfloat16"))
     model = PeftModel.from_pretrained(model, args.init_adapter, is_trainable=True, local_files_only=True).to("cuda")
-    before = evaluate(model, policy, fit, dev, args, "step-0")
+    before = evaluate(model, policy, fit, dev, args, "step-0", objectives)
     reward_log = args.output/"rollouts.jsonl"
 
     def realism_reward(prompts, completions, case_id, generated_token_ids, trainer_state=None, **kwargs):
-        results = []
+        texts = [c if isinstance(c,str) else c[-1]["content"] for c in completions]
+        scored = [score(by_id[key],text) for key,text in zip(case_id,texts,strict=True)]
+        results, diagnostic = joint_scores(objectives["fit"], case_id, scored,
+            individual_weight=args.individual_weight, generations=4)
         with reward_log.open("a") as log:
-            for key, completion, tokens in zip(case_id, completions, generated_token_ids, strict=True):
-                text = completion if isinstance(completion,str) else completion[-1]["content"]
-                result = score(by_id[key], text)
-                results.append(result["reward"])
-                log.write(json.dumps(dict(case_id=key, step=trainer_state.global_step,
-                                          text=text, token_ids=tokens, eos=tokenizer.eos_token_id in tokens,
-                                          **result),ensure_ascii=False)+"\n")
-        return results
+            for key,text,tokens,result in zip(case_id,texts,generated_token_ids,results,strict=True):
+                log.write(json.dumps(dict(case_id=key,step=trainer_state.global_step,
+                    text=text,token_ids=tokens,eos=tokenizer.eos_token_id in tokens,
+                    **result),ensure_ascii=False)+"\n")
+        with (args.output/"cohorts.jsonl").open("a") as log:
+            log.write(json.dumps(dict(step=trainer_state.global_step,**diagnostic))+"\n")
+        return [r["reward"] for r in results]
 
     config = GRPOConfig(output_dir=str(args.output/"trainer"), max_steps=args.steps,
         learning_rate=args.learning_rate, per_device_train_batch_size=1,
-        gradient_accumulation_steps=8, num_generations=4, max_completion_length=args.max_new_tokens,
+        gradient_accumulation_steps=8, generation_batch_size=len(fit)*4,
+        num_generations=4, max_completion_length=args.max_new_tokens,
         temperature=args.temperature, top_p=1., top_k=0, beta=.02, epsilon=.2,
         loss_type="grpo", scale_rewards=False, num_iterations=1,
         gradient_checkpointing=True, gradient_checkpointing_kwargs={"use_reentrant":False},
@@ -207,7 +223,7 @@ def train(args):
         set_peft_model_state_dict(model, load_file(str(directory / "adapter_model.safetensors")),
                                  adapter_name="default")
         report["checkpoints"][str(step)] = evaluate(
-            model, policy, fit, dev, args, f"step-{step}")
+            model, policy, fit, dev, args, f"step-{step}", objectives)
     report["after"] = report["checkpoints"][str(args.steps)]
     write_report(args.output/"report.json",report)
     write_report(args.output/"status.json",dict(status="complete",steps=trainer.state.global_step))
@@ -218,6 +234,8 @@ def main():
     p=argparse.ArgumentParser(__doc__)
     for name in ("fit","dev","model","init-adapter","output"): p.add_argument("--"+name,type=Path,required=True)
     p.add_argument("--role",choices=("customer","seller"),required=True)
+    p.add_argument("--population-config",type=Path,default=Path("configs/grpo_population.json"))
+    p.add_argument("--individual-weight",type=float,default=1.)
     p.add_argument("--steps",type=int,default=40)
     p.add_argument("--max-new-tokens",type=int,default=1024)
     p.add_argument("--learning-rate",type=float,default=1e-6)

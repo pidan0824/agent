@@ -1,8 +1,8 @@
 联合个体与群体优化：实现设计与CPU可行性核查（2026-12-03）
 
 状态
-当前生产训练入口仍为 individual-fidelity-v1（lambda=1）。
-本文件是已做CPU小验证的联合训练设计，不是已完成的大模型联合训练。
+本设计现已接入 cohort-fidelity-v1 训练入口；GPU对照实验见 grpo-realism-pilot.txt。
+下文保留归因推导与CPU可行性证据；大模型训练结果以对应run report为准。
 TRL0.29.1可在reward callback中接收整批候选并返回逐候选分数，框架没有禁止群体奖励。
 现有入口逐条调用score；现有生成批为8条completion，每请求4条，只有2个不同请求。
 缺口是：群体采样/批次组织、逐候选分布归因、指标/分组固定权重，以及训练对照。

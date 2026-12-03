@@ -1,0 +1,31 @@
+{
+  "protocol": "cohort-fidelity-v1",
+  "roles": {
+    "customer": {
+      "metrics": [
+        "purchase_implied_ctr",
+        "exposure_cvr",
+        "viewed_count",
+        "purchase_count"
+      ],
+      "group_weights": {
+        "overall": 0.5,
+        "exposure_count": 0.5
+      }
+    },
+    "seller": {
+      "metrics": [
+        "up",
+        "down",
+        "keep",
+        "absolute_log_change"
+      ],
+      "group_weights": {
+        "overall": 0.5,
+        "previous_price_decade": 0.5
+      }
+    }
+  },
+  "scope": "Equal-weight fixed scene-covered pilot cohort; not natural platform prevalence",
+  "credit": "B*(mean_candidate_expected_distance-candidate_expected_distance); current rollout candidates only"
+}
