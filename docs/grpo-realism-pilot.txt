@@ -1,113 +1,72 @@
-GRPO: Agent-aligned continuation of the observed-realism-v2 pilot
+个体与群体真实性：当前实现（2026-12-03）
 
-Current experiment
-Both Qwen3.5-9B SFT role adapters start from the same pre-RL checkpoints.
-Each role keeps the previous8 fit cases and8 dev cases. No new filtering,
-resampling, prompt changes or reward tuning. Fit parents were absent from SFT;
-dev cases never enter gradient updates or calibration.
-Train40 optimizer steps, saving steps4,16,40. Four samples/prompt and8 completions
-per optimizer update produce320 fresh rollouts/role (80 prompt groups).
-Learning rate1e-6, constant schedule, KL0.02, clipping0.2, one iteration,
-centered unscaled advantages and the original GRPO loss remain fixed.
+研究范围
+研究目标是兼顾个体行为预测与群体行为分布，保留两项：
+  R = lambda * R_individual + (1-lambda) * R_population。
+当前训练只启用 Individual Fidelity，即 lambda=1。
+Population Fidelity 先作为独立评估：现有 GRPO 按同一请求的候选输出做相对更新，
+尚未验证一批不同 Agent 的分布奖励如何可靠归因给每个候选。
+本版没有可开启的群体训练奖励占位实现，也没有异质性第三奖励。
 
-Implementation and decoding
-Official Hugging Face TRL0.29.1 owns the optimizer, grouping, advantages, loss,
-clipping and reference adapter:
-https://github.com/huggingface/trl/tree/v0.29.1
-https://arxiv.org/abs/2402.03300
-AgentGRPOTrainer overrides only token probability calculation and uses TRL's
-rollout_func extension to supply constrained generations.
+已删除
+BGE query/title 语义奖励、未行动0.5语义分、相关缓存与入口参数。
+旧的固定8样本均值 MSE 单候选替换奖励及锚点依赖。
+CoT 格式软扣分：动作可解析时业务 reward 仅取动作得分，格式错误单独记录。
+无效动作返回-1并保留错误。生产约束解码继续负责输出契约。
+Query 文本任务原有的 BGE 语义评估保留，它与本次删除的 Response 训练奖励用途不同。
 
-The default simulation backend is QwenLocal (Transformers), with vLLM optional.
-The experiment reuses QwenLocal's action_parser and build_prefix_allowed_tokens_fn,
-including its free-string boundary-token handling. A shared Unicode fix prevents
-byte-fallback characters absent from trie roots from emptying the JSON parser
-stack. The free-string cache also excludes raw JSON control characters. This
-fix applies to the actual Agent and training together; reward is unchanged. Frozen final_schema and the
-same enable_thinking=False chat template define each decision.
-Current, old and reference log probabilities are normalized over identical
-grammar-legal tokens. Illegal logits receive zero gradient; forced-token steps
-have zero entropy and log probability. Post-EOS padding contributes no loss.
-Entropy avoids zero-times-negative-infinity NaNs.
-Generation is stochastic for exploration (temperature0.9, top_p1, top_k0).
-Primary evaluation is greedy, as in the default Agent. Separate sampled
-diagnostics use four outputs/fit case and two/dev case, with fixed batches and
-seeds across checkpoints. Greedy and sampled metrics are never pooled.
-Full prompts and a1024-token output cap remain fixed. Raw text, output token IDs,
-EOS, action errors and schema errors are retained.
-Runtime acceptance requires both a finished output and the complete contract.
+个体奖励
+Customer：点击/购买分别作为动作类型，计算与日志动作集合的F1。
+正确购买附带点击沿用已确认的兼容规则，未行动对未行动为1。
+Seller：0.75*exp(-abs(log(预测价/真实价))/0.1)+0.25*方向一致。
+本次保持个体公式，避免同时改奖励含义和全部参数；权重及尺度仍是待校准的经验设置。
+GRPO 的 KL 正则不是另一个业务真实性目标。
 
-A real SFT request produced exactly the same greedy tokens through the Agent
-and experiment grammar entry. Sampling and replay legal-token supports matched.
-BF16 cached incremental generation and full-sequence scoring retain numerical
-differences (32-token probe: mean absolute log-prob difference0.00686, max0.1990).
-This is not a claim of bitwise floating-point equivalence between cache paths.
+群体分布评估
+实现：agent_simulation/evaluation/population_fidelity.py。
+每个冻结请求权重相同；同一请求多次采样总权重仍为1，避免生成次数改变群体构成。
+Customer：严格点击数、购买隐含查看数、购买数、点击发生率、购买发生率，
+严格CTR、购买隐含CTR、曝光CVR的经验分布。
+CTR/CVR的分母明确为该请求冻结候选数；CVR在此指购买/曝光，不是购买/点击。
+短列表包含日志交互商品，且当前pilot按场景配比，所以这些是条件于短列表及所选队列的指标，
+不能称为平台自然CTR/CVR，更不是已验证的长期用户行为率。
+分组：曝光数量1/2-5/6-10/11+、候选一级类目（混合类目单列）、年龄段、性别。
+Seller：涨/降/保持指示量、有符号及绝对log(新价/旧价)的经验分布；
+按目标商品一级类目、旧报价数量级分组。分组不依赖未来动作或价格。
+外部已定义的、来自决策前信息的人群组可通过 population_strata 纳入同一评估。
 
-Fixed reward
-agent_simulation/training/realism_rewards.py is unchanged from observed-realism-v2.
-Customer: pooled typed(click/purchase,item) F1; empty/empty=1.
-Extra clicks on correctly purchased items are compatible with the event log.
-Seller: 0.75*exp(-abs(log(predicted/observed))/0.1)+0.25*direction_match.
-Customer's weak intent term is frozen BGE query/title similarity, with neutral0.5
-for no action; Seller has no unobserved profit or intent objective.
-CoT prose, length and self-reported intent earn no reward.
+距离使用 scipy.stats.wasserstein_distance，并输出原单位W1、归一化值和尺度。
+概率量按1归一化，计数按整个冻结队列的最大候选数归一化，分组共享该尺度。
+价格log变化按log(2)归一化，单位为价格翻倍幅度，可超过1，不截断尾部。
+各边际分布及分组分别报告，不擅自用一组新权重合成总Dist，也不声称已经匹配联合分布。
+每组给出样本数；小组仍报告，不新增样本筛选。
+无效输出计入覆盖率，受影响组的距离标记不可用，不伪装成未行动。
+价格保持时长暂不可得：稀疏报价观测不能证明两次观测之间连续保持原价。
+策略响应仅是未来系统评估目标：需要真实A/B或可信准实验数据，沙箱自身输出不作为监督。
 
-Customer moments are action validity, purchase-implied viewing, purchase,
-multi-item occurrence and capped item count/4. Seller moments are validity,
-increase, decrease and capped abs(log(new/previous))/log(2).
-Calibration target is the selected fit cohort. Each candidate replaces only its
-own frozen initial-policy anchor:
-  gain=clip(N*(MSE(anchor_mean,target)-MSE(replaced_mean,target)),-1,1).
-The current run reuses the exact v2 anchors, including prior invalid outcomes;
-it does not recalibrate after enabling grammar constraints.
-This cohort is scene-balanced, not an estimate of natural platform prevalence.
+训练入口
+  PYTHONPATH="$PWD/../environments/grpo-packages" CUDA_VISIBLE_DEVICES=空闲GPU ./agent_simulation/python.sh -m experiments.grpo_pilot \
+    --role customer --fit FIT_CASES_JSONL --dev DEV_CASES_JSONL \
+    --model models/Qwen3.5-9B --init-adapter CUSTOMER_SFT_ADAPTER \
+    --output result/NEW_INDIVIDUAL_ONLY_RUN --steps 40 --checkpoint-steps 4 16 40
+Seller 使用独立的 --role seller 与 Seller adapter/output。
+旧的 --intent-weight、--population-weight、--reward-reference 已删除，不做旧参数兼容。
+每次新运行记录 individual-fidelity-v1、reward代码哈希、冻结case IDs及lambda=1。
+评估自动输出分组Wasserstein报告；训练和评估继续共用Agent语法约束。
+当前仍为每类8条fit/8条dev的小试入口，不作为自然人群评估或稳定泛化结论。
 
-Customer reward:0.8*individual +0.1*intent +0.1*gain -0.05*contract_error.
-Seller reward:0.9*individual +0.1*gain -0.05*contract_error.
-Unparseable/illegal actions or nonpositive Seller prices receive-1.
-Rationale-schema errors remain visible and do not erase valid behavior scores.
-No label enters the prompt, no STaR fallback is used during RL, and no new
-quality filter or reward rule is introduced.
+验证与已有实验
+单元测试覆盖同均值不同分布、总体分布匹配但子组对调、不同生成次数权重、
+购买隐含点击口径、无效输出可见，以及大幅价格变化不截断。
+实际旧输出已用新指标重新评估，另存 result/fidelity-distribution-audit-20261203/。
+这是重评估，不是新reward训练收益。
+旧40步实验 result/grpo-agent-aligned-40step-20261203/ 保留原始配置、指标和记录；
+其执行源代码属于本次修改前的提交0afc61c。正在收尾的旧进程没有重启或热切换奖励。
+本次未启动新的GPU训练。
 
-Reproducibility and operation
-Use the optional rl dependencies; this server keeps them in
-llm_simulation/environments/grpo-packages, leaving other training packages alone.
-Run experiments.grpo_pilot with --role, --fit, --dev, --model, --init-adapter,
---reward-reference and a new --output directory. Defaults: --steps40,
---checkpoint-steps4 16 40 and --eval-batch-size8. Use spaces between CLI values.
-The reference directory is the corresponding role in result/grpo-pilot-v2-20261203.
-It freezes the previous calibration, input membership and reward settings;
-its unconstrained generations are not reused as the aligned evaluation baseline.
-The original SFT adapters and simulation defaults remain unchanged.
-
-Checkpoints are evaluated after optimization, so evaluation cannot perturb
-training RNG, sample order or the optimizer. Reference-adapter weights are checked
-unchanged and the trained adapter's actual parameter delta is recorded.
-Run status and failures are explicit. Existing output directories are rejected.
-
-Artifacts
-Fixed fit: result/grpo-unseen-fit-20261203/cases.jsonl
-Fixed dev pool: result/qwen3.5-9b-scene-cot-heldout-b32-20261203/cases.jsonl
-Current run: result/grpo-agent-aligned-40step-20261203/{customer,seller}/
-Each run contains design, reward identity, calibration, raw evaluations,
-320 scored rollouts, TRL state, milestone adapters and checkpoint metrics.
-tmp/grpo-aligned-20261203/{run.sh,preflight.py,preflight.json,analyze.py}
-Two baseline-only probes were stopped before any optimizer update: one to batch
-evaluation, one after discovering the shared Unicode parser defect. They remain
-at tmp/grpo-aligned-20261203/{unbatched-baseline,unicode-baseline}/.
-
-Previous four-step pilot (unconstrained; not an aligned comparison baseline)
-                         Fit individual     Dev individual       Dev cohort MSE
-Customer typed-action F1  0.1193 ->0.0771     0.2750 ->0.1917       0.04863 ->0.04941
-Seller price/direction    0.6372 ->0.6735     0.5625 ->0.6242       0.01006 ->0.01743
-Both roles made real updates, but four steps only established the training path.
-Format rates and behavior from that unconstrained sampler cannot be directly
-attributed to training when compared with the newly constrained evaluation.
-
-Interpretation
-Compare steps0,4,16,40 within each fixed decoder. Report fit and dev separately,
-including compatible and strict action matches, action occurrence/counts,
-Seller direction/exact price/relative error, full-contract acceptance and
-cohort moments. Matching purchase rates alone does not mean the correct people
-purchase. This small experiment tests optimization behavior; reliable population
-or generalization conclusions require more independent cases.
+参考边界
+https://huggingface.co/SLAI-AITP/Deepseek-V4-Flash-socsci-preview
+该模型卡公开了SFT+混合奖励、个体预测和群体距离的方向与分数，
+截至本次核查，文件页仅有模型说明及.gitattributes，未提供奖励公式或训练代码。
+本实现采用这一研究问题，不声称复现其具体算法或复用其未公开实现。
+GRPO优化器使用Hugging Face TRL0.29.1；项目负责业务奖励与Agent约束解码适配。
