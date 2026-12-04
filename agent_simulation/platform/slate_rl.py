@@ -1,7 +1,6 @@
 """Market adapter for upstream discrete-action RL; no learner or Bellman update here."""
 
 import asyncio
-from collections import Counter
 from copy import deepcopy
 import hashlib
 import json
@@ -11,16 +10,18 @@ from pathlib import Path
 import numpy as np
 
 from agent_simulation.agents.customer import CustomerAgent
-from agent_simulation.data.common import require
+from agent_simulation.agents.seller import SellerAgent
+from agent_simulation.simulation.episode import Episode
+from agent_simulation.data.common import require, canonical_digest
 from agent_simulation.environment.market import MarketEnvironment
 from agent_simulation.platform.pipeline import RecommendationPipeline
+from agent_simulation.platform.slate import SlateBandit
 from agent_simulation.platform.search import request_context
 from agent_simulation.platform.slate_features import (
     SlateFeatures,
-    SEMANTIC_METRIC,
-    attention,
 )
-from agent_simulation.platform.slate_rewards import settled_reward
+from agent_simulation.platform.slate_rewards import settled_reward, decision_for_slate
+from agent_simulation.platform.exposure import initial_exposure
 from agent_simulation.vendor.langchain_mmr.utils import maximal_marginal_relevance
 
 
@@ -60,13 +61,19 @@ def slate_bank(ranked, vectors, query_vector, top_k, count, seed):
 class PreparedSlatePipeline(RecommendationPipeline):
     """Freeze one recall/ranking result, then commit exactly one selected full slate."""
 
-    def __init__(self, original):
+    def __init__(self, original, *, weights, profile):
+        portfolio_id = "full-slate-portfolio-v2:" + canonical_digest(
+            dict(weights=weights, profile=profile)
+        )
         super().__init__(
             original.recall,
             original.ranking,
-            identity=original.identity + ":full-slate-portfolio-v1",
-            reranker_id="full-slate-portfolio-v1",
+            identity=original.identity + ":" + portfolio_id,
+            reranker_id=portfolio_id,
+            relevance_scorer=original.relevance_scorer,
         )
+        self.weights, self.profile = dict(weights), profile
+        self.cycle_id = "market"
         self.prepared = None
         self.chosen = None
 
@@ -77,7 +84,27 @@ class PreparedSlatePipeline(RecommendationPipeline):
     def prepare(self, context, candidate_size, top_k):
         require(self.prepared is None, "Previous prepared slate has not been consumed")
         _, trace = super().search(context, candidate_size, top_k)
-        self.prepared = (self.key(context), trace, candidate_size, top_k)
+        ranked = trace["ranking"]
+        history = context["recently_clicked_item_ids"][-self.ranking.history_limit :]
+        candidate_context = dict(
+            query=context["query"],
+            products={
+                str(r["item_id"]): context["products"][str(r["item_id"])]
+                for r in ranked
+            },
+            active_prices={
+                str(r["item_id"]): context["active_prices"][str(r["item_id"])]
+                for r in ranked
+            },
+            history_categories=self.ranking.history_categories(history),
+        )
+        features = SlateFeatures(
+            candidate_context,
+            ranked,
+            self.ranking.item_vectors([r["item_id"] for r in ranked]),
+            self.ranking.query_embedding(context["query"]),
+        )
+        self.prepared = (self.key(context), trace, candidate_size, top_k, features)
         return trace
 
     def search(self, context, candidate_size, top_k, *, policy_state=None):
@@ -85,7 +112,7 @@ class PreparedSlatePipeline(RecommendationPipeline):
             self.prepared is not None and self.chosen is not None,
             "Prepare candidates and select a full slate before display",
         )
-        key, trace, expected_size, expected_k = self.prepared
+        key, trace, expected_size, expected_k, features = self.prepared
         require(
             (key, expected_size, expected_k)
             == (self.key(context), candidate_size, top_k),
@@ -101,12 +128,42 @@ class PreparedSlatePipeline(RecommendationPipeline):
         )
         result = deepcopy(trace)
         result["reranked_item_ids"] = ids
+        self.validate_state(policy_state)
+        result["online_decision"] = decision_for_slate(
+            features,
+            ids,
+            policy_state,
+            policy_id=self.reranker_id,
+            profile=self.profile,
+            weights=self.weights,
+        )
+        policy_state["displayed_requests"] += 1
         self.prepared = self.chosen = None
         return ids, result
 
+    def initial_state(self):
+        return dict(
+            **initial_exposure(self.cycle_id),
+            identity=self.reranker_id,
+            displayed_requests=0,
+            settled_requests=0,
+        )
 
-class SlateSession:
-    """Finite session with real Customer Query/Response calls and fixed seller prices."""
+    def validate_state(self, state):
+        require(
+            state is not None and state["identity"] == self.reranker_id,
+            "Missing or changed full-slate market state",
+        )
+
+    def observe(self, state, trace, action):
+        self.validate_state(state)
+        receipt = settled_reward(trace["online_decision"], action)
+        state["settled_requests"] += 1
+        return dict(slate_reward=receipt)
+
+
+class SlateMarketCycle:
+    """One market clock and ledger across users, with optional Seller responses."""
 
     def __init__(
         self,
@@ -123,29 +180,42 @@ class SlateSession:
         top_k=5,
         candidate_size=20,
         action_count=6,
+        active_sellers=(),
+        seller_price_batch_size=16,
     ):
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
         self.data, self.catalog, self.market_ids = data, catalog, market_ids
-        self.pipeline = PreparedSlatePipeline(pipeline)
+        self.pipeline = PreparedSlatePipeline(
+            pipeline, weights=weights, profile=profile
+        )
         self.model, self.weights = model, dict(weights)
         self.profile = profile
         self.horizon, self.top_k = horizon, top_k
         self.candidate_size, self.action_count = candidate_size, action_count
+        self.active_sellers = list(active_sellers)
+        self.seller_price_batch_size = seller_price_batch_size
         self.runtime = None
 
-    def reset(self, actor, initial_query, name):
+    def reset(self, scenes, name):
         self.close()
         self.directory = self.root / name
         self.directory.mkdir()
+        self.pipeline.cycle_id = name
+        self.scenes = dict(scenes)
+        require(
+            len(self.scenes) == len(scenes) and self.scenes,
+            "Distinct market customers required",
+        )
+        self.actors = list(self.scenes)
         self.runtime = MarketEnvironment.create(
             self.directory / "runtime.sqlite",
             self.data,
             self.market_ids,
-            {actor: []},
+            {actor: [] for actor in self.actors},
             top_k=self.top_k,
             catalog=self.catalog,
-            active_sellers=[],
+            active_sellers=self.active_sellers,
             search_pipeline=self.pipeline,
             search_config=dict(
                 backend="kuaisearch",
@@ -165,16 +235,67 @@ class SlateSession:
             response_style="direct",
             response_concurrency=1,
         )
-        self.actor, self.round = actor, 0
-        self.exposure, self.targets = Counter(), Counter()
-        self.rows, self.done = [], False
-        self.run = self.agent.prepare_decision(actor)
-        # Controlled initial search only; later queries/exits come from CustomerAgent.
-        self.run["search_query"] = dict(query=initial_query)
-        return self._prepare()
+        self.seller = SellerAgent(
+            self.runtime,
+            self.model,
+            self.model.tokenizer,
+            response_style="direct",
+            price_batch_size=self.seller_price_batch_size,
+            price_concurrency=1,
+        )
+        self.episode = Episode(
+            self.runtime,
+            self.seller,
+            self.agent,
+            tick_size=1,
+            max_ticks=self.horizon,
+            max_concurrent_requests=1,
+        )
+        self.round, self.rows, self.done = 0, [], False
+        self.trace = None
+        self.position = len(self.actors)
+        return self._next_request()
+
+    def _next_request(self):
+        """Advance market events until the platform has another slate to choose."""
+        while True:
+            if self.position >= len(self.actors):
+                if self.trace is not None:
+                    self.episode.finish_tick(
+                        self.trace, self.seller_cutoff, self.customer_cutoff
+                    )
+                state = self.runtime.snapshot()
+                if state["clock"]["status"] == "complete":
+                    self.done = True
+                    return None
+                state, self.trace = self.runtime.claim_tick()
+                self.seller_cutoff = state["simulation_step"]
+                self.trace["sellers"] = self.episode.settle_sellers(
+                    state["active_sellers"]
+                )
+                self.customer_cutoff = self.runtime.snapshot()["simulation_step"]
+                self.position = 0
+            self.actor = self.actors[self.position]
+            self.position += 1
+            state = self.runtime.snapshot()
+            if state["customers"][str(self.actor)].get("exit"):
+                continue
+            self.run = self.agent.prepare_decision(self.actor)
+            self.run["market_input_step"] = state["simulation_step"]
+            if state["clock"]["tick"] == 0:
+                self.run["search_query"] = dict(query=self.scenes[self.actor])
+            else:
+                asyncio.run(self.agent.choose_query(self.run))
+            self.trace["customers"].append(self.run)
+            if "search_query" in self.run:
+                return self._prepare()
+            # No-action and exit are ordinary market events, not fake exposures.
+            self.agent.settle_staged([self.run])
 
     def _prepare(self):
         state = self.runtime.snapshot()
+        ledger = state["platform_state"]
+        self.exposure, self.targets = ledger["exposure"], ledger["target_exposure"]
         query = self.run["search_query"]["query"]
         full = request_context(state, self.actor, query)
         trace = self.pipeline.prepare(full, self.candidate_size, self.top_k)
@@ -191,8 +312,20 @@ class SlateSession:
         )
         vectors = self.pipeline.ranking.item_vectors(ids)
         query_vector = self.pipeline.ranking.query_embedding(query)
-        self.features = SlateFeatures(self.context, ranked, vectors, query_vector)
+        self.features = self.pipeline.prepared[4]
         self.ranked = ranked
+        self.candidate_snapshot = dict(
+            customer_id=self.actor,
+            query=query,
+            candidate_item_ids=ids,
+            ranking_scores=[r["ranking_score"] for r in ranked],
+            relevance_scores=self.features.relevance.tolist(),
+            relevance_model=self.features.relevance_model,
+            prices_raw=self.features.prices,
+            recently_clicked_item_ids=history,
+            exposure=dict(ledger["exposure"]),
+            target_exposure=dict(ledger["target_exposure"]),
+        )
         seed = int.from_bytes(
             hashlib.sha256(
                 json.dumps([self.actor, query, self.round]).encode()
@@ -202,6 +335,7 @@ class SlateSession:
         self.bank, self.sources, self.unique_actions = slate_bank(
             ranked, vectors, query_vector, self.top_k, self.action_count, seed
         )
+        self.candidate_snapshot["slate_bank"] = deepcopy(self.bank)
         index = {item: i for i, item in enumerate(ids)}
         feature_rows = []
         normal_vectors = vectors / np.linalg.norm(vectors, axis=1, keepdims=True)
@@ -220,7 +354,10 @@ class SlateSession:
                                 self.features.relative_prices[i],
                                 self.features.relevance[i],
                                 self.features.affinity[i],
-                                (self.exposure[seller] - self.targets[seller])
+                                (
+                                    self.exposure.get(seller, 0.0)
+                                    - self.targets.get(seller, 0.0)
+                                )
                                 / self.horizon,
                             ],
                         ]
@@ -235,11 +372,12 @@ class SlateSession:
                 axis=0
             )
         global_features = [
-            (self.horizon - self.round) / self.horizon,
+            (self.horizon - state["clock"]["tick"]) / self.horizon,
+            self.position / len(self.actors),
             sum(len(r["record"]["clicked_item_ids"]) for r in self.rows)
-            / (self.horizon * self.top_k),
+            / (self.horizon * len(self.actors) * self.top_k),
             sum(len(r["record"]["purchased_item_ids"]) for r in self.rows)
-            / (self.horizon * self.top_k),
+            / (self.horizon * len(self.actors) * self.top_k),
         ]
         return np.concatenate(
             [
@@ -250,52 +388,16 @@ class SlateSession:
             ]
         ).astype(np.float32)
 
-    def _decision(self, ids):
-        f = self.features
-        positions = [f.ids.index(i) for i in ids]
-        eligible = sorted(set(f.sellers))
-        budget = sum(attention(j) for j in range(len(ids)))
-        for seller in eligible:
-            self.targets[seller] += budget / len(eligible)
-        before = sum(abs(self.exposure[s] - self.targets[s]) for s in eligible)
-        rows = []
-        for j, i in enumerate(positions):
-            self.exposure[f.sellers[i]] += attention(j)
-            rows.append(
-                dict(
-                    item_id=f.ids[i],
-                    seller_id=int(f.sellers[i]),
-                    price_raw=f.prices[i],
-                    category_id=f.products[i].get("category_level3_id"),
-                    semantic_relevance=float(f.relevance[i]),
-                    exposure_weight=attention(j),
-                )
-            )
-        after = sum(abs(self.exposure[s] - self.targets[s]) for s in eligible)
-        return dict(
-            policy_id=self.pipeline.reranker_id,
-            profile=self.profile,
-            weights=self.weights,
-            selected=rows,
-            eligible_sellers=list(map(int, eligible)),
-            candidate_item_ids=f.ids,
-            candidate_category_ids=[p.get("category_level3_id") for p in f.products],
-            diversity=f.diversity(positions),
-            fairness_applicable=len(eligible) > 1,
-            fairness_gap_before=before,
-            fairness_gap_after=after,
-            exposure_budget=budget,
-            value_scale_raw=sum(
-                sorted([p for p in f.prices if p is not None], reverse=True)[: len(ids)]
-            ),
-            semantic_metric=SEMANTIC_METRIC,
-        )
-
     def step(self, action):
         try:
             return self._step(action)
         except Exception as error:
             self.agent.logs.save(self.run, "failed", f"{type(error).__name__}: {error}")
+            with self.runtime.store.transaction():
+                state = self.runtime.snapshot()
+                state["clock"]["status"] = "failed"
+                state["clock"]["error"] = f"{type(error).__name__}: {error}"
+                self.runtime.store.write(state)
             raise
 
     def _step(self, action):
@@ -305,48 +407,44 @@ class SlateSession:
         )
         ids = self.bank[int(action)]
         self.pipeline.chosen = ids
+        frozen_bandit_features = SlateBandit.portfolio_features(
+            self.features, ids
+        ).tolist()
         self.agent.open_display(self.run)
-        decision = self._decision(ids)
         asyncio.run(self.agent.choose_response(self.run))
-        chosen = deepcopy(self.run["result"]["response"])
         self.agent.settle_staged([self.run])
-        record = settled_reward(decision, chosen)
-        record.update(
-            customer_id=self.actor,
-            query=self.context["query"],
-            request_id=self.run["displayed_list"]["request_id"],
-        )
+        record = deepcopy(self.run["settled_result"]["platform_update"]["slate_reward"])
         row = dict(
             round=self.round + 1,
+            tick=self.runtime.snapshot()["clock"]["tick"],
             action=int(action),
             slate_bank=deepcopy(self.bank),
             proposal_sources=list(self.sources),
+            candidate_snapshot=deepcopy(self.candidate_snapshot),
+            candidate_snapshot_id=canonical_digest(self.candidate_snapshot),
+            bandit_features=frozen_bandit_features,
             unique_actions=self.unique_actions,
             record=record,
             run_id=self.run["id"],
         )
         self.rows.append(row)
+        (self.directory / "trajectory.json").write_text(
+            json.dumps(self.rows, ensure_ascii=False, indent=2)
+        )
         self.round += 1
-        end_reason = None
-        if self.round >= self.horizon:
-            self.done, end_reason = True, "finite_horizon"
-        else:
-            self.run = self.agent.prepare_decision(self.actor)
-            asyncio.run(self.agent.choose_query(self.run))
-            if "result" in self.run:
-                require(
-                    self.run["result"] == {"action": "exit"},
-                    "Unexpected untimed query control action",
-                )
-                self.agent.settle_staged([self.run])
-                self.done, end_reason = True, "customer_exit"
+        next_state = self._next_request()
+        end_reason = (
+            self.runtime.snapshot()["clock"].get("termination_reason")
+            if self.done
+            else None
+        )
         row["end_reason"] = end_reason
         (self.directory / "trajectory.json").write_text(
             json.dumps(self.rows, ensure_ascii=False, indent=2)
         )
         if self.done:
             return None, record["weighted_reward"], True, row
-        return self._prepare(), record["weighted_reward"], False, row
+        return next_state, record["weighted_reward"], False, row
 
     def close(self):
         if self.runtime is not None:

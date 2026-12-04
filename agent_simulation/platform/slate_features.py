@@ -46,14 +46,34 @@ class SlateFeatures:
         )
         require(np.linalg.norm(query) > 0, "Zero semantic query vector")
         self.similarity = (
-            np.clip(cosine_similarity(vectors), -1, 1) if len(vectors) else np.empty((0, 0))
+            np.clip(cosine_similarity(vectors), -1, 1)
+            if len(vectors)
+            else np.empty((0, 0))
         )
         self.distance = (1 - self.similarity) / 2
         np.fill_diagonal(self.distance, 0)
-        self.relevance = (
+        self.query_similarity = (
             (np.clip(cosine_similarity(vectors, query)[:, 0], -1, 1) + 1) / 2
             if len(vectors)
             else np.empty(0)
+        )
+        labelled = [row.get("relevance_model") for row in ranked]
+        require(
+            not any(labelled) or all(labelled) and len(set(labelled)) == 1,
+            "Mixed candidate relevance models",
+        )
+        self.relevance_model = (
+            labelled[0] if labelled and labelled[0] else "bge-cosine-proxy"
+        )
+        self.relevance = (
+            np.asarray([r["relevance_score"] for r in ranked], dtype=float)
+            if any(labelled)
+            else self.query_similarity
+        )
+        require(
+            np.isfinite(self.relevance).all()
+            and ((self.relevance >= 0) & (self.relevance <= 1)).all(),
+            "Invalid relevance score",
         )
         self.prices = [context["active_prices"][str(i)]["price_raw"] for i in self.ids]
         require(
@@ -65,19 +85,25 @@ class SlateFeatures:
         )
         known = [p for p in self.prices if p is not None]
         median = float(np.median(known)) if known else None
-        self.relative_prices = [p / (p + median) if p is not None else 0.0 for p in self.prices]
+        self.relative_prices = [
+            p / (p + median) if p is not None else 0.0 for p in self.prices
+        ]
         self.price_known = [float(p is not None) for p in self.prices]
         categories = [c for c in context["history_categories"] if c is not None]
         self.affinity = [
             (
-                sum(c == p.get("category_level3_id") for c in categories) / len(categories)
+                sum(c == p.get("category_level3_id") for c in categories)
+                / len(categories)
                 if categories
                 else 0.0
             )
             for p in self.products
         ]
         require(
-            all(math.isfinite(r["ranking_score"]) and 0 <= r["ranking_score"] <= 1 for r in ranked),
+            all(
+                math.isfinite(r["ranking_score"]) and 0 <= r["ranking_score"] <= 1
+                for r in ranked
+            ),
             "Online reranking requires ranking scores in [0,1]",
         )
 
@@ -92,7 +118,8 @@ class SlateFeatures:
         for i in remaining:
             similarity = float(self.similarity[i, selected].mean()) if selected else 0.0
             same_seller = (
-                sum(self.sellers[j] == self.sellers[i] for j in selected) / len(selected)
+                sum(self.sellers[j] == self.sellers[i] for j in selected)
+                / len(selected)
                 if selected
                 else 0.0
             )
@@ -106,7 +133,7 @@ class SlateFeatures:
                     similarity,
                     same_seller,
                     self.affinity[i],
-                    self.relevance[i],
+                    self.query_similarity[i],
                 ]
             )
         return np.asarray(rows)

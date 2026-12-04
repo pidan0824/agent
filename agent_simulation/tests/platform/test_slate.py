@@ -229,7 +229,7 @@ class OnlineMarketTests(MarketFixture, unittest.TestCase):
             diversity=decision["diversity"],
             fairness=(decision["fairness_gap_before"] - decision["fairness_gap_after"])
             / decision["exposure_budget"],
-            relevance=sum(r["semantic_relevance"] for r in decision["selected"]) / 2,
+            relevance=sum(r["relevance_score"] for r in decision["selected"]) / 2,
             value=decision["selected"][0]["price_raw"] / decision["value_scale_raw"],
         )
         self.assertEqual(record["reward_vector"], expected_vector)

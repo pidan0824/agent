@@ -1,6 +1,6 @@
 {
-  "schema": "slate-dqn-pilot-v1",
-  "assets": "result/platform-market-v3-20261203/assets/assets.json",
+  "schema": "slate-market-pilot-v2",
+  "assets": "result/platform-market-v3-20261203/assets/assets-relevance.json",
   "catalog": "data/kuaisearch/lite/source/catalog",
   "model": "models/Qwen3-32B",
   "customers": [
@@ -16,46 +16,6 @@
   "profile": "conversion",
   "seed": 17,
   "train_repeats": 3,
-  "train_scenes": [
-    [
-      4990,
-      "保温杯"
-    ],
-    [
-      78430,
-      "学生保温杯"
-    ],
-    [
-      4990,
-      "保温杯600毫升"
-    ],
-    [
-      78430,
-      "保温杯"
-    ],
-    [
-      4990,
-      "学生保温杯"
-    ],
-    [
-      78430,
-      "保温杯600毫升"
-    ]
-  ],
-  "eval_scenes": [
-    [
-      64512,
-      "保温杯"
-    ],
-    [
-      64512,
-      "学生保温杯"
-    ],
-    [
-      64512,
-      "保温杯600毫升"
-    ]
-  ],
   "gammas": {
     "short": 0,
     "long": 0.9
@@ -77,5 +37,90 @@
     "relevance": 0.1,
     "value": 0
   },
-  "market_scope": "result/platform-market-v3-20261203/assets/market.json"
+  "market_scope": "result/platform-market-v3-20261203/assets/market.json",
+  "train_markets": [
+    [
+      [
+        4990,
+        "保温杯"
+      ],
+      [
+        78430,
+        "学生保温杯"
+      ]
+    ],
+    [
+      [
+        4990,
+        "保温杯600毫升"
+      ],
+      [
+        78430,
+        "保温杯"
+      ]
+    ],
+    [
+      [
+        4990,
+        "学生保温杯"
+      ],
+      [
+        78430,
+        "保温杯600毫升"
+      ]
+    ]
+  ],
+  "eval_markets": [
+    [
+      [
+        64512,
+        "保温杯"
+      ],
+      [
+        78430,
+        "学生保温杯"
+      ]
+    ],
+    [
+      [
+        64512,
+        "学生保温杯"
+      ],
+      [
+        78430,
+        "学生保温杯"
+      ]
+    ],
+    [
+      [
+        64512,
+        "保温杯600毫升"
+      ],
+      [
+        78430,
+        "学生保温杯"
+      ]
+    ]
+  ],
+  "active_sellers": [
+    9463
+  ],
+  "seller_price_batch_size": 16,
+  "bandit": {
+    "protocol": "contextual-slate-v3",
+    "ridge": 1,
+    "exploration": 0.1,
+    "purchase_prior_scale": 0.05,
+    "default_profile": "conversion",
+    "profiles": {
+      "conversion": {
+        "click": 0.15,
+        "purchase": 0.6,
+        "diversity": 0.1,
+        "fairness": 0.05,
+        "relevance": 0.1,
+        "value": 0
+      }
+    }
+  }
 }

@@ -28,10 +28,17 @@ class SemanticSlateTests(unittest.TestCase):
         records = []
         for _ in range(3):
             ids, trace, state = p.select(
-                ctx, ranked(), 2, state, embeddings=vectors([1, 2, 3]), query_embedding=[1.0, 0.0]
+                ctx,
+                ranked(),
+                2,
+                state,
+                embeddings=vectors([1, 2, 3]),
+                query_embedding=[1.0, 0.0],
             )
             self.assertTrue(trace["fairness_applicable"])
-            record = settled_reward(trace, dict(clicked_item_ids=[], purchased_item_ids=ids[:1]))
+            record = settled_reward(
+                trace, dict(clicked_item_ids=[], purchased_item_ids=ids[:1])
+            )
             for key in ["diversity", "fairness", "relevance"]:
                 self.assertAlmostEqual(
                     sum(r["marginal_rewards"][key] for r in trace["selected"]),
@@ -42,7 +49,7 @@ class SemanticSlateTests(unittest.TestCase):
         self.assertEqual(report["clicked_count"], 0)
         self.assertEqual(report["viewed_count"], 3)
         self.assertEqual(report["purchased_count"], 3)
-        self.assertEqual(report["requests_with_purchase_rate"], 1)
+        self.assertEqual(report["purchase_request_rate"], 1)
         self.assertEqual(report["purchase_value_raw_proxy"], 300)
         self.assertEqual(report["fairness_applicable_requests"], 3)
         for seller, value in state["exposure"].items():
@@ -66,7 +73,8 @@ class SemanticSlateTests(unittest.TestCase):
         self.assertIsNone(summarize_slates([record])["exposure_target_total_variation"])
         mixed = summarize_slates([*records, record])
         self.assertAlmostEqual(
-            mixed["exposure_target_total_variation"], report["exposure_target_total_variation"]
+            mixed["exposure_target_total_variation"],
+            report["exposure_target_total_variation"],
         )
 
     def test_value_requires_prices_only_when_weighted(self):
@@ -76,7 +84,12 @@ class SemanticSlateTests(unittest.TestCase):
         state = p.set_profile(p.initial_state(), "value")
         with self.assertRaisesRegex(ValueError, "known candidate prices"):
             p.select(
-                ctx, ranked(), 2, state, embeddings=vectors([1, 2, 3]), query_embedding=[1.0, 0.0]
+                ctx,
+                ranked(),
+                2,
+                state,
+                embeddings=vectors([1, 2, 3]),
+                query_embedding=[1.0, 0.0],
             )
         _, trace, _ = p.select(
             ctx,
@@ -87,6 +100,32 @@ class SemanticSlateTests(unittest.TestCase):
             query_embedding=[1.0, 0.0],
         )
         self.assertEqual(trace["profile"], "conversion")
+
+    def test_portfolio_value_zero_handles_missing_quotes(self):
+        ctx = {**context(), "history_categories": []}
+        ctx["active_prices"]["1"]["price_raw"] = None
+        policy = SlateBandit(config())
+        features = SlateFeatures(ctx, ranked(), vectors([1, 2, 3]), [1.0, 0.0])
+        state = policy.initial_state()
+        action, estimates = policy.choose_portfolio(
+            state["predictor"],
+            features,
+            [[1, 2], [2, 3]],
+            state,
+            policy.config["profiles"]["conversion"],
+        )
+        self.assertIn(action, [0, 1])
+        self.assertTrue(
+            all(__import__("math").isfinite(row["score"]) for row in estimates)
+        )
+        with self.assertRaisesRegex(ValueError, "known candidate prices"):
+            policy.choose_portfolio(
+                state["predictor"],
+                features,
+                [[1, 2]],
+                state,
+                policy.config["profiles"]["value"],
+            )
 
     def test_stages_receive_scoped_detached_inputs_and_outside_history_category(self):
         ctx = context()

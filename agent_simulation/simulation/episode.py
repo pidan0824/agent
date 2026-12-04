@@ -102,9 +102,50 @@ class Episode:
             raise
         return runs
 
+    def settle_sellers(self, sellers):
+        """Publish a round of quotes from one frozen market snapshot."""
+        proposals, baseline = self._seller_proposals(sellers)
+        # No Seller can see another Seller's proposal until this barrier.
+        quotes = [(run["actor"], {"prices": run["result"]["prices"]}) for run in proposals]
+        try:
+            applied = self.runtime.apply_seller_quotes(quotes, expected_revision=baseline.revision)
+        except Exception as error:
+            for run in proposals:
+                self.seller.logs.save(run, "failed", f"Seller settlement aborted: {type(error).__name__}: {error}")
+            raise
+        for run, (_, args), result in zip(proposals, quotes, applied):
+            run["applied_result"] = result
+            run["tools"].append({"name": "submit_prices", "arguments": args, "result": result})
+        for run in proposals:
+            self.seller.logs.save(run, "complete")
+        return proposals
+
+    def finish_tick(self, trace, seller_cutoff, customer_cutoff):
+        """Close a settled tick for both batched and sequential platform drivers."""
+        with self.runtime.record_tick(trace) as state:
+            require(not state["pending"], "Cannot finish Tick with unsettled searches")
+            for role, runs, cutoff in (
+                ("seller", trace["sellers"], seller_cutoff),
+                ("customer", trace["customers"], customer_cutoff),
+            ):
+                for run in runs:
+                    state["clock"]["last_decisions"][f'{role}:{run["actor"]}'] = {
+                        "time": state["clock"]["time"],
+                        "input_step": run.get("market_input_step", cutoff),
+                    }
+            reason = advance_clock(
+                state["clock"],
+                all_customers_exited=not self.fixed_horizon and all(
+                    customer.get("exit") for customer in state["customers"].values()
+                ),
+            )
+            if reason:
+                state["clock"]["termination_reason"] = reason
+                trace["termination_reason"] = reason
+            trace["status"] = "complete"
+
     def step(self):
         state, trace = self.runtime.claim_tick()
-        clock = state['clock']
         sellers = state["active_sellers"]
         customers = sorted(
             int(actor) for actor, customer in state["customers"].items() if not customer.get("exit")
@@ -112,48 +153,14 @@ class Episode:
         seller_cutoff = state["simulation_step"]
         settled_phases = []
         try:
-            trace["sellers"], baseline = self._seller_proposals(sellers)
-            # No Seller can see another Seller's proposal until this barrier.
-            proposals = trace["sellers"]
-            quotes = [(run["actor"], {"prices": run["result"]["prices"]}) for run in proposals]
-            try:
-                applied = self.runtime.apply_seller_quotes(quotes, expected_revision=baseline.revision)
-            except Exception as error:
-                for run in trace["sellers"]:
-                    self.seller.logs.save(run, "failed", f"Seller settlement aborted: {type(error).__name__}: {error}")
-                raise
+            trace["sellers"] = self.settle_sellers(sellers)
             settled_phases.append("seller")
-            for run, (_, args), result in zip(proposals, quotes, applied):
-                run["applied_result"] = result
-                run["tools"].append({"name": "submit_prices", "arguments": args, "result": result})
-            for run in trace["sellers"]:
-                self.seller.logs.save(run, "complete")
             customer_state = self.runtime.snapshot()
             customer_cutoff = customer_state["simulation_step"]
             trace["customers"] = self._customer_decisions(customers, state=customer_state)
             # All response decisions precede all new feedback and memory updates.
             self.customer.settle_staged(trace["customers"], on_settled=lambda: settled_phases.append("customer"))
-            with self.runtime.record_tick(trace) as state:
-                require(not state["pending"], "Cannot finish Tick with unsettled searches")
-                for role, runs, cutoff in (
-                    ("seller", trace["sellers"], seller_cutoff),
-                    ("customer", trace["customers"], customer_cutoff),
-                ):
-                    for run in runs:
-                        state["clock"]["last_decisions"][f'{role}:{run["actor"]}'] = {
-                            "time": clock["time"],
-                            "input_step": cutoff,
-                        }
-                reason = advance_clock(
-                    state["clock"],
-                    all_customers_exited=not self.fixed_horizon and all(
-                        customer.get("exit") for customer in state["customers"].values()
-                    ),
-                )
-                if reason:
-                    state["clock"]["termination_reason"] = reason
-                    trace["termination_reason"] = reason
-                trace["status"] = "complete"
+            self.finish_tick(trace, seller_cutoff, customer_cutoff)
         except Exception as error:
             trace.pop("termination_reason", None)
             trace.update(status="failed", error=f"{type(error).__name__}: {error}", settled_phases=settled_phases)

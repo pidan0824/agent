@@ -1,4 +1,4 @@
-"""Paired upstream d3rlpy DQN on identical real-Customer trajectories."""
+"""Paired DQN/Bandit on shared market-cycle data, candidates and reward receipts."""
 
 import argparse
 from contextlib import closing
@@ -12,7 +12,8 @@ from agent_simulation.data.catalog import Catalog, DataRepository
 from agent_simulation.data.common import require
 from agent_simulation.platform.pipeline import load_pipeline
 from agent_simulation.data.market_scope import load_market_scope
-from agent_simulation.platform.slate_rl import SlateSession
+from agent_simulation.platform.slate_rl import SlateMarketCycle
+from agent_simulation.platform.slate import SlateBandit
 from agent_simulation.platform.slate_metrics import summarize_slates
 from agent_simulation.inference.local.qwen import QwenLocal
 
@@ -29,9 +30,9 @@ def collect(session, cfg, output):
     rng = np.random.default_rng(cfg["seed"])
     obs, actions, rewards, terminals, refs = [], [], [], [], []
     for repetition in range(cfg["train_repeats"]):
-        for scene, (actor, query) in enumerate(cfg["train_scenes"]):
+        for scene, scenes in enumerate(cfg["train_markets"]):
             name = f"collect-{repetition}-{scene}"
-            state = session.reset(actor, query, name)
+            state = session.reset(scenes, name)
             done = False
             while not done:
                 action = int(rng.integers(cfg["action_count"]))
@@ -150,6 +151,26 @@ def train(cfg, output, device):
             ),
             flush=True,
         )
+    bandit = SlateBandit(cfg["bandit"])
+    predictor = bandit.predictor.initial_state()
+    feedback_rows = 0
+    for path in sorted(output.glob("collect-*/trajectory.json")):
+        for row in json.loads(path.read_text()):
+            record = row["record"]
+            predictor = bandit.learn_portfolio(
+                predictor, record["item_ids"], row["bandit_features"], record
+            )
+            feedback_rows += 1
+    require(feedback_rows == len(raw["actions"]), "Bandit and DQN training data differ")
+    write(
+        output / "bandit.json",
+        dict(
+            config=cfg["bandit"],
+            predictor=predictor,
+            transitions=feedback_rows,
+            dataset_sha256=manifest["dataset_sha256"],
+        ),
+    )
     require(
         len({r["initial_weights_sha256"] for r in manifest["models"].values()}) == 1,
         "Paired initial weights differ",
@@ -160,18 +181,37 @@ def evaluate(session, cfg, output, device):
     import d3rlpy
 
     report = {}
-    for label, gamma in cfg["gammas"].items():
-        algorithm = d3rlpy.load_learnable(str(output / (label + ".d3")), device=device)
+    for label, gamma in [*cfg["gammas"].items(), ("bandit", 0.0)]:
+        if label == "bandit":
+            saved = json.loads((output / "bandit.json").read_text())
+            require(saved["config"] == cfg["bandit"], "Bandit configuration changed")
+            algorithm = SlateBandit(saved["config"])
+        else:
+            algorithm = d3rlpy.load_learnable(
+                str(output / (label + ".d3")), device=device
+            )
         episodes = []
-        for scene, (actor, query) in enumerate(cfg["eval_scenes"]):
-            state = session.reset(actor, query, f"eval-{label}-{scene}")
+        for scene, scenes in enumerate(cfg["eval_markets"]):
+            state = session.reset(scenes, f"eval-{label}-{scene}")
             done = False
             predictions = []
             while not done:
-                action = int(algorithm.predict(state[None])[0])
-                predictions.append(
-                    float(algorithm.predict_value(state[None], np.array([action]))[0])
-                )
+                if label == "bandit":
+                    action, estimates = algorithm.choose_portfolio(
+                        saved["predictor"],
+                        session.features,
+                        session.bank,
+                        session.runtime.snapshot()["platform_state"],
+                        session.weights,
+                    )
+                    predictions.append(estimates[action]["expected_reward"])
+                else:
+                    action = int(algorithm.predict(state[None])[0])
+                    predictions.append(
+                        float(
+                            algorithm.predict_value(state[None], np.array([action]))[0]
+                        )
+                    )
                 state, reward, done, row = session.step(action)
                 print(
                     json.dumps(
@@ -199,8 +239,7 @@ def evaluate(session, cfg, output, device):
             )
             episodes.append(
                 dict(
-                    actor=actor,
-                    initial_query=query,
+                    initial_scenes=scenes,
                     metrics=summarize_slates(records),
                     return_gamma_09=common_return,
                     undiscounted_return=sum(r["weighted_reward"] for r in records),
@@ -228,7 +267,7 @@ def main():
     p.add_argument("--device", default="cuda:0")
     args = p.parse_args()
     cfg = json.loads(args.config.read_text())
-    require(cfg["schema"] == "slate-dqn-pilot-v1", "Unknown experiment config")
+    require(cfg["schema"] == "slate-market-pilot-v2", "Unknown experiment config")
     args.output.mkdir(parents=True, exist_ok=True)
     frozen = args.output / "config.json"
     if frozen.exists():
@@ -251,7 +290,7 @@ def main():
             )
             data = DataRepository(catalog.connection, catalog.config, cfg["cutoff"])
             weights = cfg["reward_weights"]
-            session = SlateSession(
+            session = SlateMarketCycle(
                 root=args.output,
                 data=data,
                 catalog=catalog,
@@ -264,6 +303,8 @@ def main():
                 top_k=cfg["top_k"],
                 candidate_size=cfg["candidate_size"],
                 action_count=cfg["action_count"],
+                active_sellers=cfg["active_sellers"],
+                seller_price_batch_size=cfg["seller_price_batch_size"],
             )
         try:
             if args.phase in ("all", "collect"):

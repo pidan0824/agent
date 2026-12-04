@@ -1,0 +1,99 @@
+平台相关性、市场账本与策略对齐（2026-12-04）
+
+已实现
+1. 标注相关性模型
+使用KuaiSearch固定提交88a545d6ada3a9a237e2b231b3321ddb83deb0a2的
+relevance/crossencoder训练入口、数据集与参数解析，底座bert-base-chinese。
+原始46,422条标注逐条映射到已有划分：41,362训练/417验证/4,643测试。
+沿用已有二分类定义：原始score=3为正，0/1/2为负；输出是“严格相关”的模型估计。
+没有拿点击或购买作为相关性真值。
+
+训练与运行都输入query+标题/品牌/店名，未使用平台缺失的attr_value。
+投影后的query-text在train-valid、train-test之间均无重复。
+保留原数据划分和标签，不根据测试效果筛样本。
+执行源码原始/修改后哈希存于preparation.json。
+三个原始源码文件已从GitHub指定提交下载核对，逐字节SHA256一致。
+两个源码适配：训练dataset保留token_type_ids，测试前显式model.eval()。
+分类模型、损失、优化器、早停和最佳验证checkpoint选择仍由上游和Transformers执行。
+
+GPU1实训，batch64，lr2e-5，最大5轮、验证loss早停patience2。
+完成4轮/2588步，选中第2轮checkpoint，验证loss=0.499475。
+部署精度重新评估测试结果：
+  BGE标题余弦代理：ROC-AUC 0.615406，AP 0.431926
+  标注Cross-Encoder：ROC-AUC 0.796688，AP 0.664433
+  Cross-Encoder accuracy 0.748439，macro-F1 0.706505（阈值0.5）
+这些是相关性判别结果，不是CTR/GMV提升。
+模型和完整原始日志在result/relevance-crossencoder-20261204。
+新平台资源清单为result/platform-market-v3-20261203/assets/assets-relevance.json，
+原assets.json保持原实验身份；默认slate_value_pilot配置已切换新清单。
+每次召回20件后只统一打分一次，分数/模型身份随候选流入Bandit与DQN。
+多样性仍为BGE标题两两余弦距离均值，与标注相关性分开记录。
+本轮不设相关性硬阈值，不针对“蛋糕鞋”等个例添加过滤。
+
+2. 市场周期和公平性
+SlateMarketCycle替代单用户SlateSession。
+一次reset建立多个Customer、一个市场时钟、一个事务内平台账本。
+同一周期内跨Customer、跨Tick保留历史曝光、目标曝光、累计曝光预算。
+只有新建独立市场周期才重置；不在切换用户时重置。
+候选商家共享本次按位置折算的目标曝光额度，实际曝光按位置累计，
+单步fairness仍为当前推荐造成的累计绝对曝光差距减少量/本次曝光预算。
+周期评估汇总实际/目标曝光，不能将不同周期的账本混为一份。
+
+复用Episode卖家报价屏障：同轮Seller看同一冻结状态，统一提交报价，
+下一轮可以看到之前Customer结算的经营反馈；新报价进入后续搜索。
+候选只来自独立的46,750件实验市场；活跃Seller与背景商家分离。
+默认小规模配置有一个完整活跃店铺9463，164件；背景商家保持历史报价。
+这不是全市场所有商家都运行Agent的实验。
+
+3. 业务指标
+计数单位：每条展示请求内的去重商品，跨请求再累加。
+CTR = 显式点击商品数 / 曝光商品数。
+浏览率 = 点击或购买商品并集 / 曝光商品数（购买可隐含浏览）。
+曝光购买率 = 购买商品数 / 曝光商品数。
+显式点击后CVR = 同次既点击又购买商品数 / 显式点击商品数。
+浏览后CVR = 购买商品数 / 点击或购买商品并集。
+请求购买率 = 至少购买一件的请求数 / 已结算请求数。
+分母为0时指标为null，不造出0转化率；聚合用计数总和的比值，不平均小批率。
+购买但未显式点击的记录单独计数，不删除，也不塞进显式点击后CVR分子。
+
+成交金额代理 = 已购买商品的曝光时price_raw之和，每件按1单位。
+单位仍是数据源price_raw，尚不能确认人民币缩放；没有数量、退款或结算金额。
+因此命名为purchase_value_raw_proxy，不宣称完整GMV。
+Reward的click仍明确对应浏览率，purchase对应曝光购买率；
+value对应金额代理/当前候选中最高K个报价之和，默认权重仍为0。
+没有新增一堆奖励，也没有把CTR、CVR、金额全部无区别相加。
+
+4. Bandit/DQN对齐
+两者用同一召回/排序、标注相关性、6张完整列表动作库、市场时钟、
+Customer/Seller harness、事务结算、奖励函数和业务指标。
+Bandit的配对入口choose_portfolio对同一个动作库评分，
+不再拿自由逐位置选单的更大动作空间与DQN的6选1直接比较。
+保留原greedy入口用于单独在线策略；配对实验明确使用portfolio入口。
+同状态候选/价格/相关性/曝光账本/动作库记录为candidate_snapshot及内容哈希。
+不同策略作用后需求和候选允许自然分化，不伪造相同的未来反馈。
+
+collect先保存一份相同的真实结算轨迹；train分别训练DQN和Bandit，
+Bandit的逐商品标签来自同一批已选列表实际反馈，不额外采样。
+评估时两者预测器都冻结，市场账本继续累计。
+默认配对市场同时包含64512和78430，后者也在采集场景中；
+这是固定条件的策略对照配置，不是纯未见用户的泛化测试。
+DQN gamma=0与gamma=.9保留为时间信用分配的主要控制对照；
+Bandit与DQN还存在线性/神经网络、估计方式等差别，不能把二者全部差异归因于长期性。
+gamma按每次已结算推荐折扣，市场Tick是逻辑轮次，不宣称物理时间或跨天留存。
+
+验证与未执行
+平台模块52项测试通过；Episode和Slate相关44项检查通过（有重叠，不相加计总数）。
+新增两用户两轮真实环境/脚本Agent集成测试：跨用户账本不断档、Seller第二轮改价、
+新价格进入候选、购买和退出可结算、数据库回执与训练记录逐字段一致。
+实际46,750件资源上的4组query也已通过模型打分，不推进仿真。
+没有重跑大型Customer/Seller策略效果对照，未声称长期收益改善。
+旧reward-v2与contextual-slate-v2记录不兼容新口径，应使用新实验目录和新schema。
+
+复现
+./agent_simulation/python.sh experiments/prepare_relevance.py --output result/<新相关性目录>
+CUDA_VISIBLE_DEVICES=1 ./agent_simulation/python.sh result/<新相关性目录>/upstream/train.py result/<新相关性目录>/train.json
+CUDA_VISIBLE_DEVICES=1 ./agent_simulation/python.sh experiments/evaluate_relevance.py --root result/<新相关性目录>
+绑定已评估模型可使用evaluate_relevance.py --root result/<相关性目录> --bind-only
+  --base-assets <原平台assets.json> --output-assets <新平台assets.json>。
+平台未来对照入口仍为experiments/slate_value_pilot.py，配置schema为slate-market-pilot-v2。
+需要独立目录；使用--phase collect/train/evaluate分阶段，不复用旧5店checkpoint。

@@ -1,0 +1,624 @@
+{
+  "relevance": {
+    "model": {
+      "schema": "supervised-relevance-v1",
+      "identity": "kuaisearch-bert-relevance:a1e21ae04402355a812e8c41ce3e336b73a9cdcfc26a75e67e822b8bee539621",
+      "checkpoint": "checkpoint",
+      "max_length": 256,
+      "text_format": "title-brand-seller:semicolon:v1",
+      "positive_label": "original score == 3",
+      "weights_sha256": "a1e21ae04402355a812e8c41ce3e336b73a9cdcfc26a75e67e822b8bee539621",
+      "upstream_commit": "88a545d6ada3a9a237e2b231b3321ddb83deb0a2",
+      "preparation_sha256": "d1e734451dbf6f05f9b42a97cbe588e6b08125c7e7ccf118aea3fbecc42d00a0"
+    },
+    "training_steps": 2588,
+    "completed_epochs": 4.0,
+    "selected_checkpoint": "/root/autodl-tmp/zhz/llm_simulation/ecommerce-agent-simulation/result/relevance-crossencoder-20261204/checkpoint/checkpoint-1294",
+    "best_validation_loss": 0.4994754195213318,
+    "results": {
+      "valid": {
+        "pairs": 417,
+        "supervised": {
+          "roc_auc": 0.806606914212548,
+          "average_precision": 0.6856131094248169,
+          "accuracy": 0.7529976019184652,
+          "macro_f1": 0.7139898650223409,
+          "threshold": 0.5
+        },
+        "bge_title_proxy": {
+          "roc_auc": 0.6364916773367477,
+          "average_precision": 0.4856468382778043
+        }
+      },
+      "test": {
+        "pairs": 4643,
+        "supervised": {
+          "roc_auc": 0.7966881318965832,
+          "average_precision": 0.6644326653229489,
+          "accuracy": 0.7484385095843205,
+          "macro_f1": 0.7065054089790871,
+          "threshold": 0.5
+        },
+        "bge_title_proxy": {
+          "roc_auc": 0.6154064729168176,
+          "average_precision": 0.4319261481704223
+        }
+      }
+    }
+  },
+  "upstream": {
+    "upstream_commit": "88a545d6ada3a9a237e2b231b3321ddb83deb0a2",
+    "original_source_hashes": {
+      "dataset.py": "c406c79ee57b9108f4113e81d4c340acf7395f3c43dae13498afd0a809b9a3eb",
+      "parameters.py": "dc1d2a6b6c71ef9b4b26759e6f1ed964e8d632f5feb3f78db5e0056b7ddebf39",
+      "train.py": "55ad75a3c91930ecdff4ee39ec5dc2c57b8cc4d9b796910f810d702b7e3d7028"
+    },
+    "raw_sha256": "b26c79a3ae6fde4aadc756c7b9eda9f6dcc6e112b725db603def868ab9f9c720",
+    "text_format": "title-brand-seller:semicolon:v1",
+    "positive_label": "original score == 3",
+    "splits": {
+      "train": {
+        "rows": 41362,
+        "labels": {
+          "1": 14039,
+          "0": 27323
+        },
+        "sha256": "1d4980317d53267923ca3fd2d68d6ac011848f7bd62b897c2fe4bd0d04aeb178",
+        "original_sha256": "e80d9f4acd39c869a9dd0e25b63668d1c87f33a3065092c77202dc7c40974323"
+      },
+      "valid": {
+        "rows": 417,
+        "labels": {
+          "0": 275,
+          "1": 142
+        },
+        "sha256": "7b0527d356e28193d089be7420333650faa177d693cc216e5c266bb19624eb70",
+        "original_sha256": "083491b7e402aac0ebfbcf529d502d29ce10bfb53efd16964e9742c0ab68ae08"
+      },
+      "test": {
+        "rows": 4643,
+        "labels": {
+          "0": 3106,
+          "1": 1537
+        },
+        "sha256": "b6ac4d8be61c3022b103a05875f0bd77f2b32c2381724047c0f4aeec131c1bf0",
+        "original_sha256": "0ae7633b378a4c8651d731223a669379b822a1cc696453aa31a380a3f832aa7b"
+      }
+    },
+    "adaptations": [
+      "Use title, brand and seller name available at platform inference.",
+      "Preserve tokenizer token_type_ids in upstream training dataset.",
+      "Set model.eval() explicitly before upstream test inference."
+    ],
+    "executed_source_hashes": {
+      "dataset.py": "7b54531f19a6f5a105b751b84412678254a8da5efd3c5bf5a1c26dca5ac71a13",
+      "parameters.py": "dc1d2a6b6c71ef9b4b26759e6f1ed964e8d632f5feb3f78db5e0056b7ddebf39",
+      "train.py": "40a942e3ffc9785da855a7f22854b7b34c2a0d67b9d0397d1df15561ff204a5f"
+    }
+  },
+  "platform_probes": [
+    {
+      "query": "保温杯",
+      "rows": [
+        {
+          "item_id": 1524643,
+          "title": "A039迪士尼食品级316不锈钢保温杯三饮",
+          "seller_id": 156286,
+          "relevance": 0.8766242861747742
+        },
+        {
+          "item_id": 22322,
+          "title": "【于清专属】浮球保温杯316不锈钢保温杯600ML水杯婴童成人通用S",
+          "seller_id": 69258,
+          "relevance": 0.8851979970932007
+        },
+        {
+          "item_id": 826069,
+          "title": "【于清专属】浮球保温杯316不锈钢保温杯600ML水杯婴童成人通用S",
+          "seller_id": 76673,
+          "relevance": 0.8861716389656067
+        },
+        {
+          "item_id": 488807,
+          "title": "特步保温杯500mL一杯三饮便携水杯时尚大容量不锈钢保温保冷杯",
+          "seller_id": 79391,
+          "relevance": 0.886667788028717
+        },
+        {
+          "item_id": 2489880,
+          "title": "【最喜欢的保温杯】杯具熊联名双饮专享保温杯520-600ml 1100",
+          "seller_id": 59542,
+          "relevance": 0.8864923715591431
+        },
+        {
+          "item_id": 5480323,
+          "title": "【超市让利500万粉丝】1000毫升保温壶热水瓶一键开合玻璃内胆",
+          "seller_id": 9463,
+          "relevance": 0.7659600973129272
+        },
+        {
+          "item_id": 48836,
+          "title": "【316不锈钢】公仔双饮杯保温杯500ml带杯套儿童开学季保温杯",
+          "seller_id": 64460,
+          "relevance": 0.8767353296279907
+        },
+        {
+          "item_id": 4598553,
+          "title": "特步保温水杯女2025新款高颜值大容量316L不锈钢保温杯通用杯男",
+          "seller_id": 49669,
+          "relevance": 0.8764855265617371
+        },
+        {
+          "item_id": 43579,
+          "title": "【于清专属】新款316不锈钢保温杯女高颜值大容量600ml带吸管吊绳",
+          "seller_id": 69258,
+          "relevance": 0.8735836744308472
+        },
+        {
+          "item_id": 825857,
+          "title": "保温杯男女户外便携水杯温度智能两用食品级杯子304不锈钢大容量",
+          "seller_id": 385,
+          "relevance": 0.8801706433296204
+        },
+        {
+          "item_id": 2151,
+          "title": "【彭星专属】浮球保温杯316不锈钢保温杯600ML婴童成人通用水杯 S",
+          "seller_id": 20140,
+          "relevance": 0.8847941756248474
+        },
+        {
+          "item_id": 1067043,
+          "title": "【领创X蒙安】Babycare熊猫HUHU保温杯保温锁冷450ml",
+          "seller_id": 3225,
+          "relevance": 0.8797586560249329
+        },
+        {
+          "item_id": 65234,
+          "title": "z【9.8包邮】智能显示保温杯户外旅行必备(500毫升)",
+          "seller_id": 38717,
+          "relevance": 0.8574886322021484
+        },
+        {
+          "item_id": 65107,
+          "title": "康林新款学生双饮保温杯600/800ML-A255真空保温杯带手提绳",
+          "seller_id": 8467,
+          "relevance": 0.8787323832511902
+        },
+        {
+          "item_id": 499836,
+          "title": "【9.8包邮】智能显示保温杯户外旅行必备(500毫升)",
+          "seller_id": 38717,
+          "relevance": 0.8698928356170654
+        },
+        {
+          "item_id": 110356,
+          "title": "【于清专属】浮球保温杯316不锈钢保温杯600ML水杯婴童成人通用 S",
+          "seller_id": 20140,
+          "relevance": 0.8850632905960083
+        },
+        {
+          "item_id": 2798328,
+          "title": "保温瓶长效72小时保温壶2024新款家用大容量保温水壶暖壶保温杯枝",
+          "seller_id": 28519,
+          "relevance": 0.773801863193512
+        },
+        {
+          "item_id": 64963,
+          "title": "【央妈热推】2025新款304不锈钢保温杯男女便携泡茶杯学生保温杯",
+          "seller_id": 11573,
+          "relevance": 0.8819978833198547
+        },
+        {
+          "item_id": 668129,
+          "title": "MDUOQ510保温壶家用大容量便携热水瓶保壶DL",
+          "seller_id": 41122,
+          "relevance": 0.42785897850990295
+        },
+        {
+          "item_id": 65158,
+          "title": "z【9.8包邮】智能显示保温杯户外旅行必备(500毫升)",
+          "seller_id": 38717,
+          "relevance": 0.8574886322021484
+        }
+      ]
+    },
+    {
+      "query": "儿童玩具",
+      "rows": [
+        {
+          "item_id": 775885,
+          "title": "超大号儿童遥控坦克汽车玩具可开炮发射水弹越野车男孩玩具车模型",
+          "seller_id": 115301,
+          "relevance": 0.8726381659507751
+        },
+        {
+          "item_id": 5662150,
+          "title": "小汽车拼装积木小型赛车跑车模型男孩5-10岁儿童玩具生日礼物",
+          "seller_id": 135952,
+          "relevance": 0.8821976780891418
+        },
+        {
+          "item_id": 2700132,
+          "title": "儿童玩具8一12小男孩子10岁以上9男生的6黑科技7生日礼物拼装",
+          "seller_id": 245,
+          "relevance": 0.8608315587043762
+        },
+        {
+          "item_id": 5667464,
+          "title": "2025爆火的玩具新款儿童12岁男童6小学生10以上8子黑科技13男孩生",
+          "seller_id": 10460,
+          "relevance": 0.8814733624458313
+        },
+        {
+          "item_id": 17280,
+          "title": "无需电池按压回力黄鸭儿童玩具车男孩1-2-3岁宝宝小孩惯性小汽车",
+          "seller_id": 31803,
+          "relevance": 0.8666390180587769
+        },
+        {
+          "item_id": 3166529,
+          "title": "世界上好玩的玩具男孩10岁以上黑科技儿童高科技无聊打发时间神器",
+          "seller_id": 151595,
+          "relevance": 0.8655272722244263
+        },
+        {
+          "item_id": 4992471,
+          "title": "儿童玩具黄金沙漠之鹰儿童3岁以男孩10女孩5过家家6网红玩具9互动",
+          "seller_id": 27298,
+          "relevance": 0.8910165429115295
+        },
+        {
+          "item_id": 3166586,
+          "title": "世界上好玩的玩具男孩10岁以上黑科技儿童高科技无聊打发时间神器",
+          "seller_id": 50581,
+          "relevance": 0.870625376701355
+        },
+        {
+          "item_id": 2700106,
+          "title": "儿童玩具8一12小男孩子10岁以上9男生的6黑科技7生日礼物拼装",
+          "seller_id": 13142,
+          "relevance": 0.8695738911628723
+        },
+        {
+          "item_id": 3166534,
+          "title": "世界上好玩的玩具男孩10岁以上黑科技儿童高科技无聊打发时间神器",
+          "seller_id": 34517,
+          "relevance": 0.8615046739578247
+        },
+        {
+          "item_id": 2511196,
+          "title": "2025款男童女童家居服秋冬套装5296【小大人】",
+          "seller_id": 98200,
+          "relevance": 0.09923984110355377
+        },
+        {
+          "item_id": 2700179,
+          "title": "儿童玩具男孩10岁以上黑科技9生日礼物76一8至12童地摊",
+          "seller_id": 741,
+          "relevance": 0.8776505589485168
+        },
+        {
+          "item_id": 3166556,
+          "title": "世界上好玩的玩具男孩10岁以上黑科技儿童高科技无聊打发时间神器",
+          "seller_id": 4585,
+          "relevance": 0.8667187690734863
+        },
+        {
+          "item_id": 2426803,
+          "title": "儿童过家家仿真厨房玩具餐厨饰品套装男女孩生日礼物",
+          "seller_id": 92126,
+          "relevance": 0.8801488280296326
+        },
+        {
+          "item_id": 2700188,
+          "title": "儿童玩具男孩3到6岁男童生日礼物8至12六10岁7以上5女孩子9黑科技",
+          "seller_id": 39420,
+          "relevance": 0.8928649425506592
+        },
+        {
+          "item_id": 443574,
+          "title": "可爱小奶龙娃娃玩偶毛绒玩具卡皮巴拉水豚玩具生日礼物",
+          "seller_id": 6464,
+          "relevance": 0.6149666905403137
+        },
+        {
+          "item_id": 168536,
+          "title": "【现货】果冻草莓布丁套装小朋友喂食玩具过家家女孩玩具仿真玩具",
+          "seller_id": 206920,
+          "relevance": 0.6955860257148743
+        },
+        {
+          "item_id": 354432,
+          "title": "婴幼儿早教不倒翁故事机娃娃益智带灯光音乐儿童玩具男孩女孩玩具",
+          "seller_id": 107180,
+          "relevance": 0.8856470584869385
+        },
+        {
+          "item_id": 1345505,
+          "title": "玩具男孩子6到12岁10以上儿童益智拼装智力开 ??发动脑网红爆款3",
+          "seller_id": 22057,
+          "relevance": 0.8606306910514832
+        },
+        {
+          "item_id": 5667466,
+          "title": "2025爆火的玩具新款儿童12岁男童6小学生10以上8子黑科技13男孩生",
+          "seller_id": 10460,
+          "relevance": 0.8814733624458313
+        }
+      ]
+    },
+    {
+      "query": "蛋糕",
+      "rows": [
+        {
+          "item_id": 4348241,
+          "title": "WW【12.9发30个】正宗网红蛋月烧老式糕点五仁蛋黄糕点",
+          "seller_id": 243098,
+          "relevance": 0.3385606110095978
+        },
+        {
+          "item_id": 2656066,
+          "title": "【大宁专属】蛋月烧【80克*15个】五仁蛋黄红枣蛋糕皮老式糕点",
+          "seller_id": 39987,
+          "relevance": 0.591496467590332
+        },
+        {
+          "item_id": 20682,
+          "title": "100元两双鞋！小蛋糕lo鞋加喵喵卷制服鞋",
+          "seller_id": 52025,
+          "relevance": 0.22198212146759033
+        },
+        {
+          "item_id": 179947,
+          "title": "【大个蛋月烧100g/枚】 晋式酥皮蛋糕 多口味传统手工糕点BD",
+          "seller_id": 88425,
+          "relevance": 0.5781769752502441
+        },
+        {
+          "item_id": 610899,
+          "title": "【JD/顺丰】网红千层蛋糕六拼榴莲芋泥抹茶榛仁动物奶油生日蛋糕",
+          "seller_id": 48870,
+          "relevance": 0.7970818877220154
+        },
+        {
+          "item_id": 4432662,
+          "title": "泓一红丝绒蛋糕夹心巧克力涂层蛋糕办公室早餐休闲小吃网红小吃A",
+          "seller_id": 16088,
+          "relevance": 0.56651771068573
+        },
+        {
+          "item_id": 79039,
+          "title": "上鲜魔法脆皮爆浆麻薯慕斯蛋糕车厘子桑葚味罐子蛋糕咸蛋黄肉松味",
+          "seller_id": 46003,
+          "relevance": 0.6922604441642761
+        },
+        {
+          "item_id": 105288,
+          "title": "【于清专属】上鲜魔法脆皮爆浆麻薯巧克力乳酪味慕斯蛋糕罐子蛋糕",
+          "seller_id": 46003,
+          "relevance": 0.7419106960296631
+        },
+        {
+          "item_id": 210095,
+          "title": "千层蛋糕 芋泥+爆浆巧克力蛋糕 6英寸",
+          "seller_id": 17840,
+          "relevance": 0.6992844343185425
+        },
+        {
+          "item_id": 94703,
+          "title": "巴曼气质\"蛋糕长裙套装",
+          "seller_id": 26697,
+          "relevance": 0.44900694489479065
+        },
+        {
+          "item_id": 4361065,
+          "title": "动物奶油芋泥千层蛋糕  6寸 顺丰空运包邮",
+          "seller_id": 80191,
+          "relevance": 0.8041413426399231
+        },
+        {
+          "item_id": 916206,
+          "title": "【大麦专属】轻松佳焙丨芋泥紫米肉松提拉米苏等4口味铁罐子蛋糕",
+          "seller_id": 157440,
+          "relevance": 0.5916807055473328
+        },
+        {
+          "item_id": 126024,
+          "title": "猫巧蛋糕屋洛丽塔Lolita原创背带生日蛋糕裙可爱甜妹短裙",
+          "seller_id": 291903,
+          "relevance": 0.3651807904243469
+        },
+        {
+          "item_id": 1010749,
+          "title": "H0098蛋糕小屋纸质拼图1000片生日蛋糕祝福解压生日礼物装饰画",
+          "seller_id": 103975,
+          "relevance": 0.17983834445476532
+        },
+        {
+          "item_id": 40929,
+          "title": "唇动草莓巧克力萄萄椰椰派经典涂饰小蛋糕230g整箱",
+          "seller_id": 56522,
+          "relevance": 0.4085056483745575
+        },
+        {
+          "item_id": 1469656,
+          "title": "彬敬蛋糕 千层蛋糕/蓝莓/草莓/芒果/抹茶 蛋糕",
+          "seller_id": 17840,
+          "relevance": 0.8374414443969727
+        },
+        {
+          "item_id": 1274801,
+          "title": "甜酷蓬蓬感 鹿皮绒蛋糕裙",
+          "seller_id": 2005,
+          "relevance": 0.40525373816490173
+        },
+        {
+          "item_id": 1250380,
+          "title": "蛋糕预拌粉蛋糕电饭煲空气炸锅蛋糕专用粉蓬松软糯",
+          "seller_id": 38931,
+          "relevance": 0.33143192529678345
+        },
+        {
+          "item_id": 575776,
+          "title": "网红爆款六拼千层蛋糕动物奶油爆浆甜品榴莲芋泥巧克力抹茶蛋糕",
+          "seller_id": 366555,
+          "relevance": 0.7471126914024353
+        },
+        {
+          "item_id": 264399,
+          "title": "8961韩系秋款蕾丝芭蕾风蛋糕裙",
+          "seller_id": 4895,
+          "relevance": 0.41343775391578674
+        }
+      ]
+    },
+    {
+      "query": "面膜",
+      "rows": [
+        {
+          "item_id": 224654,
+          "title": "稀物集松茸菌菇舒缓面膜女补水保湿修护维稳敏肌滋润贴片面膜正品",
+          "seller_id": 296352,
+          "relevance": 0.8310531973838806
+        },
+        {
+          "item_id": 2009073,
+          "title": "魅弋灵芝多肽补水面膜深层保湿面膜（拍一发十盒）",
+          "seller_id": 46302,
+          "relevance": 0.8454592823982239
+        },
+        {
+          "item_id": 58191,
+          "title": "【一起优选】TIMEE鲜花面膜10片袋玫瑰VC洋甘菊B5 以花养肤DM",
+          "seller_id": 15815,
+          "relevance": 0.8492929935455322
+        },
+        {
+          "item_id": 224635,
+          "title": "【球球专属】GLITTER IN VEIN花悦玫瑰精粹面膜",
+          "seller_id": 23461,
+          "relevance": 0.8172343969345093
+        },
+        {
+          "item_id": 347412,
+          "title": "【4盒20片】其何丽烟酰胺细致补水面膜水润保湿服帖亲肤细腻",
+          "seller_id": 162289,
+          "relevance": 0.8259205222129822
+        },
+        {
+          "item_id": 1105611,
+          "title": "TIMEE鲜花面膜10片/袋玫瑰VC洋甘菊B5以花养肤DM-t",
+          "seller_id": 15815,
+          "relevance": 0.8492772579193115
+        },
+        {
+          "item_id": 59905,
+          "title": "z时尚百搭简约面膜女士打底衫气质修身长袖",
+          "seller_id": 11401,
+          "relevance": 0.8544284105300903
+        },
+        {
+          "item_id": 111962,
+          "title": "童颜纪厚脸皮修护面膜敏感肌可用 实发20片+送1片",
+          "seller_id": 114787,
+          "relevance": 0.8168753981590271
+        },
+        {
+          "item_id": 575340,
+          "title": "韩国Tondi柠檬VC睡眠面膜熬夜免洗补水保湿冻膜",
+          "seller_id": 26235,
+          "relevance": 0.8413652181625366
+        },
+        {
+          "item_id": 3536521,
+          "title": "AGE KNOW鱼子酱熬夜修护面膜",
+          "seller_id": 156506,
+          "relevance": 0.8437057137489319
+        },
+        {
+          "item_id": 4981316,
+          "title": "【水嫩「膜」法】江南印象 玻尿酸高保湿面膜",
+          "seller_id": 244109,
+          "relevance": 0.8361455798149109
+        },
+        {
+          "item_id": 2177370,
+          "title": "【短视频】林清轩山茶花抗皱修护水油双仓提拉面膜V脸面膜套组",
+          "seller_id": 34594,
+          "relevance": 0.8509019017219543
+        },
+        {
+          "item_id": 1107326,
+          "title": "【肖肖慧选】【三盒五盒囤】玻尿酸原B5舒缓修护面膜L-XX",
+          "seller_id": 79112,
+          "relevance": 0.8314616084098816
+        },
+        {
+          "item_id": 1002969,
+          "title": "【马哥-生日专属】珀莱雅双抗面膜美白特证版贴片面膜修护抗皱",
+          "seller_id": 6643,
+          "relevance": 0.8430554270744324
+        },
+        {
+          "item_id": 948733,
+          "title": "【官方正品 拍一发二】水晶白番茄面膜K氧K糖面膜舒缓修护熬夜",
+          "seller_id": 226219,
+          "relevance": 0.8436137437820435
+        },
+        {
+          "item_id": 309426,
+          "title": "【惠子专享】BOLS熊果苷水感清透面膜25ml*6片",
+          "seller_id": 135546,
+          "relevance": 0.8467714190483093
+        },
+        {
+          "item_id": 2581108,
+          "title": "【全新升级】造物者软膜山茶花精华套盒紧致提亮玻尿酸面膜",
+          "seller_id": 176539,
+          "relevance": 0.8517677783966064
+        },
+        {
+          "item_id": 74311,
+          "title": "【于清专属】童颜纪厚脸皮修护面膜敏感肌可用 实发20片+送1片",
+          "seller_id": 114787,
+          "relevance": 0.8188802003860474
+        },
+        {
+          "item_id": 577006,
+          "title": "【肖肖慧选】KISSMWAH重组胶原金盏花维稳修护面膜组合-xx",
+          "seller_id": 7069,
+          "relevance": 0.8395308256149292
+        },
+        {
+          "item_id": 29858,
+          "title": "【5.9/盒】容耀氨基酸白泥净致面膜深层毛孔泥膜学生党推荐",
+          "seller_id": 4315,
+          "relevance": 0.8124317526817322
+        }
+      ]
+    }
+  ],
+  "validation": {
+    "platform_tests": 52,
+    "episode_and_slate_tests": 44,
+    "generated_customer_actions": "scripted integration fixture only",
+    "policy_effect_comparison_rerun": false
+  },
+  "upstream_verification": {
+    "dataset.py": {
+      "url": "https://raw.githubusercontent.com/benchen4395/KuaiSearch/88a545d6ada3a9a237e2b231b3321ddb83deb0a2/relevance/crossencoder/dataset.py",
+      "sha256": "c406c79ee57b9108f4113e81d4c340acf7395f3c43dae13498afd0a809b9a3eb",
+      "matches_original_local": true
+    },
+    "parameters.py": {
+      "url": "https://raw.githubusercontent.com/benchen4395/KuaiSearch/88a545d6ada3a9a237e2b231b3321ddb83deb0a2/relevance/crossencoder/parameters.py",
+      "sha256": "dc1d2a6b6c71ef9b4b26759e6f1ed964e8d632f5feb3f78db5e0056b7ddebf39",
+      "matches_original_local": true
+    },
+    "train.py": {
+      "url": "https://raw.githubusercontent.com/benchen4395/KuaiSearch/88a545d6ada3a9a237e2b231b3321ddb83deb0a2/relevance/crossencoder/train.py",
+      "sha256": "55ad75a3c91930ecdff4ee39ec5dc2c57b8cc4d9b796910f810d702b7e3d7028",
+      "matches_original_local": true
+    }
+  }
+}

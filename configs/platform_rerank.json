@@ -1,5 +1,5 @@
 {
-  "protocol": "contextual-slate-v2",
+  "protocol": "contextual-slate-v3",
   "ridge": 1,
   "exploration": 0.1,
   "purchase_prior_scale": 0.05,
